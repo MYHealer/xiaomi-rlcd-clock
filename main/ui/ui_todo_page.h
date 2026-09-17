@@ -13,7 +13,12 @@ void handle_todo_selection_request(int request);
 // 详情浮层是否打开
 bool todo_detail_is_open();
 // 一轮同步【已发布新快照】后调用（由 xiaomi_note_state 在 end_write 之后调）。
-// 用途：① 把已攒下的勾选意图在素材就绪时补发；② 重建列表让写回结果落到屏上。
+// ★ 本函数运行在【网络任务】上下文，因此【禁止直接操作 LVGL】—— 会与 LVGL 任务
+//   并发读写同一 TLSF 池元数据，导致 free-list 损坏 + StoreProhibited
+//   （2026-09-17 coredump 实证）。
+// 实际行为：① 补发已攒下的勾选意图（纯业务逻辑，时机敏感，就地执行）；
+//           ② 置刷新请求标志 + notify_ui_task()，改由 ui_task 在持有 Lvgl_lock 的
+//              update_todo_page() 里执行 show_todo_list()。
 void xiaomi_todo_page_on_new_snapshot();
 
 // 自测后门：把当前 stats 标签文本拷出来（用于自动化验证显示是否正确）。

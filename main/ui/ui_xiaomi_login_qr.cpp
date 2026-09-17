@@ -55,6 +55,16 @@ XiaomiLoginQrStatus s_last_status = XiaomiLoginQrStatus::kIdle;
 TickType_t s_success_tick = 0;  // 登录成功时的时间戳，用于 3s 后自动返回
 bool s_pending_hide = false;     // 延迟隐藏标志，避免在定时器回调内删除自身
 
+// ★ 跨任务「请求隐藏」标志（2026-09-17）。
+//   输入任务长按返回键时只置此标志，真正的 hide() 由上面的 poll_timer_cb 消费。
+//   病根：input_tasks.cpp 原先直接同步调 xiaomi_login_qr_hide()，而该函数内部
+//     lv_timer_del + lv_obj_del + show_page 全部无锁操作 LVGL → 与 LVGL 任务
+//     并发写坏 TLSF 池 free-list → StoreProhibited（与待办页那处同一机制）。
+//   用 atomic（而非裸 bool）：跨核读写，且编译器不得把它缓存在寄存器里。
+//   memory_order 用法与同文件的 s_qr_page_active 保持一致。
+//   注：flag 定义在匿名 namespace 内仍可被 namespace 外的函数访问（同 TU）。
+std::atomic<bool> s_hide_requested{false};
+
 void update_status_text(XiaomiLoginQrStatus status)
 {
     if (!s_status_label) return;
@@ -93,6 +103,17 @@ char s_drawn_url[kDrawnUrlMax] = {};
 
 void poll_timer_cb(lv_timer_t *timer)
 {
+    // ★ 跨任务请求隐藏（输入任务长按返回键）→ 在此消费。
+    //   本回调运行在 lv_timer_handler() 内，即 LVGL 上下文/持锁，故可直接删对象。
+    //   与下面的 s_pending_hide 分开处理：那条是"登录成功 3 秒后自动返回"，
+    //   有一条额外约束（必须在状态机走完后才执行），语义不同不可混用。
+    if (s_hide_requested.load(std::memory_order_acquire)) {
+        s_hide_requested.store(false, std::memory_order_release);
+        ESP_LOGI(kTag, "hide requested by external task, hiding now");
+        xiaomi_login_qr_hide();
+        return;
+    }
+
     // ★ 延迟隐藏：上一轮设置了 pending_hide，这一轮执行
     //   避免在定时器回调内删除定时器自身（LVGL 内部状态异常）
     if (s_pending_hide) {
@@ -279,6 +300,10 @@ void xiaomi_login_qr_hide()
     s_hint_label = nullptr;
     s_drawn_url[0] = '\0';
     s_success_tick = 0;
+    // ★ 必须清 pending_hide：本函数会被 poll_timer_cb 的两个分支调用。若"成功
+    //   倒计时"刚置 true 就被外部 hide 请求抢先消费，残留的 true 会让下一轮
+    //   再调一次本函数 → 重复 show_page(设置页)（多一次 SPI 全屏推屏 ~1s）。
+    s_pending_hide = false;
 
     // 删除页面
     lv_obj_t *root = auxiliary_page_root(AuxiliaryPage::kXiaomiLoginQr);
@@ -289,6 +314,15 @@ void xiaomi_login_qr_hide()
 
     // 返回设置页
     show_page(auxiliary_page_root(AuxiliaryPage::kSettings));
+}
+
+// ★ 跨任务安全的「请求隐藏」（2026-09-17）。
+//   只置原子标志，不做任何 LVGL 操作 —— 可在输入任务等非 LVGL 上下文安全调用。
+//   实际 hide() 由 poll_timer_cb 在 lv_timer_handler() 内消费（延迟 ≤500ms，
+//   即该定时器的周期；用户视角是"按返回键立刻返回"，无感）。
+void xiaomi_login_qr_request_hide()
+{
+    s_hide_requested.store(true, std::memory_order_release);
 }
 
 void xiaomi_login_qr_update()

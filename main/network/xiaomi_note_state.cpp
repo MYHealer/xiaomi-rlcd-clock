@@ -203,8 +203,12 @@ void xiaomi_note_snapshot_end_write()
     //   1) 勾选意图的补发 —— 写回成功会作废该条 eTag，只有本轮同步重建过
     //      旁路表之后才重新可写。这里是"素材刚好就绪"的时刻。
     //   2) 列表重建 —— 设备上勾选后立刻整页重画，状态马上落到反射屏上。
-    //   该函数内部两层防御（页面未创建则 return、无待办页则不动），
-    //   且只做入队不阻塞，故可安全地在同步任务上下文里调用。
+    //
+    // ★★ 本函数运行在【网络任务】上下文：被调用方内部只做"补发意图 + 置标志 +
+    //    notify_ui_task()"，绝不直接操作 LVGL。UI 侧在持有 Lvgl_lock 的
+    //    update_todo_page() 里消费该请求完成重建。
+    //    （2026-09-17：旧实现是同步直调 show_todo_list() 去 LVGL 池里
+    //      lv_obj_del，与 LVGL 任务并发写坏 TLSF free-list → StoreProhibited。）
     xiaomi_todo_page_on_new_snapshot();
 }
 

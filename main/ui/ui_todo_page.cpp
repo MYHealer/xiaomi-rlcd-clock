@@ -12,6 +12,7 @@
 #include "xiaomi_note_client.h"
 #include "xiaomi_todo_xfer.h"
 #include "app_event_group.h"
+#include "ui_task_notify.h"
 
 #include <esp_attr.h>
 #include <esp_heap_caps.h>
@@ -97,7 +98,11 @@ lv_obj_t *s_empty_label = nullptr;
 lv_obj_t *s_scroll = nullptr;
 
 // 选中项状态
+// ★ 语义：屏幕上的【格位】，不是某条数据的锚点。
+//   重建时一律保留本下标、绝不按 id 找回（理由见 rebuild_todo_list 内的
+//   "光标策略"注释块）。唯一的写入口是 move_todo_selection / 页面销毁复位。
 int s_selected_index = 0;
+
 // ★ 按 kXiaomiNoteMaxEntries(=500) 开的表一律放 PSRAM，不占内部 SRAM。
 //   s_visible_indices 只被 UI 任务读写（UI 任务不写 flash，PSRAM 不会被 cache 关闭），
 //   与 network_services.cpp 里笔记快照的分配方式保持一致。
@@ -177,6 +182,28 @@ TickType_t s_last_periodic_sync_tick = 0;   // 周期同步：上次触发时刻
 constexpr TickType_t kPeriodicSyncIntervalTicks = pdMS_TO_TICKS(60000);  // 60 秒
 TickType_t s_last_sync_done_tick = 0;       // 最近一次同步完成时刻
 TickType_t s_last_stats_refresh_tick = 0;   // stats 标签最近刷新时刻
+
+// ★★ 跨任务「列表刷新请求」标志（2026-09-17 修 TLSF 池并发损坏）。
+//
+// 病根：xiaomi_todo_page_on_new_snapshot() 由网络任务的
+//   xiaomi_note_snapshot_end_write() 直接调用，于是 show_todo_list()
+//   → rebuild_todo_list() → lv_obj_del() 在【无 Lvgl_lock 保护】下把对象
+//   归还进 LVGL 的 TLSF 池，与 LVGL 任务正在遍历的同一条 free-list 竞争写
+//   → 块头 prev_free/next_free 被写坏 → 下次遍历取出垃圾指针 → StoreProhibited。
+//   （全项目唯一违例：其余跨任务 UI 更新都是"写共享状态 + notify_ui_task"。）
+//
+// 修法：网络任务只置本标志 + 唤醒 ui_task；真正的 show_todo_list() 在
+//   ui_task 的 update_todo_page() 里执行 —— 那条路径持有 Lvgl_lock。
+//
+// ⚠ 标志必须由 ui_task 侧【取后清零】（consume），不能只读不清：
+//   否则每轮 update_todo_page 都会重建列表（反射屏 ~1s）。
+//
+// ⚠ s_todo_refresh_from_snapshot 随请求一起传递：新快照发布是"数据已最新"的
+//   权威信号，不该被 kSyncing 守卫拦下（网络任务可能先于 UI 任务更新
+//   s_last_status，两者时序不确定）。语义与旧 show_todo_list(from_snapshot)
+//   参数一致，只是从"函数参数"改成了"滞后状态"。
+volatile bool s_todo_refresh_requested = false;
+volatile bool s_todo_refresh_from_snapshot = false;
 
 // 定义在下方（914 行附近）；前向声明供早期函数调用。
 void update_stats_label(const char *text);
@@ -1484,17 +1511,6 @@ void rebuild_todo_list()
 #endif
     XiaomiNoteSnapshot snap = xiaomi_note_snapshot_read();
 
-    // 先把当前选中项记下来（重建会打乱顺序），稍后按 id 找回。
-    char sel_id[24] = {};
-    if (s_selected_index >= 0 &&
-        s_selected_index < static_cast<int>(s_card_count) &&
-        s_visible_indices[s_selected_index] >= 0 &&
-        static_cast<size_t>(s_visible_indices[s_selected_index]) < snap.count &&
-        snap.entries) {
-        snprintf(sel_id, sizeof(sel_id), "%s",
-                 snap.entries[s_visible_indices[s_selected_index]].id);
-    }
-
     destroy_cards();
 
     if (!snap.entries || snap.count == 0) {
@@ -1570,19 +1586,35 @@ void rebuild_todo_list()
     const int64_t t_cards = esp_timer_get_time();
 #endif
 
-    // ★ 按 id 找回原选中项。勾选后它已被 sort 沉到列表末尾，
-    //   沿用旧下标会让光标停在原地、指向另一个待办。
-    if (sel_id[0]) {
-        for (size_t i = 0; i < visible_count; i++) {
-            const int si = s_visible_indices[i];
-            if (si >= 0 && static_cast<size_t>(si) < snap.count &&
-                strcmp(snap.entries[si].id, sel_id) == 0) {
-                s_selected_index = static_cast<int>(i);
-                break;
-            }
-        }
-    }
-    // 兜底：夹到有效范围（id 找不到，或列表变短了）
+    // ★★ 光标策略：重建【一律保留原下标】，绝不按 id 找回（2026-09-17 定稿）。
+    //
+    // 为什么删掉"按 id 找回"：
+    //   原实现的意图是"同步把顺序改了 → 按 id 追踪到同一条，光标不指错人"。
+    //   但它的实现是坏的，而且坏法正好反着来：
+    //     · 待找回的 id 取自重建【前】的 s_selected_index → s_visible_indices[]，
+    //       那是"上一轮的 下标→快照下标"映射；
+    //     · 而 s_visible_indices[] 在排序前已被清 -1、随后又被【本轮新排序】
+    //       整表填满（见上面的建卡循环）；
+    //     · 于是"按 id 找回"的循环拿"旧映射得到的 id"去比对"本轮新表"，
+    //       语义完全是错位的 —— 落在哪个下标取决于排序后哪条恰好占位。
+    //   实测症状：不碰任何按键，光标每几十秒自己动一次（每 60s 一次周期同步
+    //   触发重建，list=572 次调用里 22 次真重建，撞上就漂）：
+    //     t=792956 sel=1  →  t=807936 sel=0     （15s 内无任何输入）
+    //   勾选路径的"跳到已完成区第一格"也是同一处：被勾的条目沉底后，
+    //   它的新下标恰好是"已完成区第一格"。
+    //
+    // 为什么选"保留原下标"而不是"修好按 id 找回"：
+    //   用户体验上，光标是【屏幕上的一个位置】，不是【某条数据的锚点】。
+    //   翻清单时用户关心的是"我停在第几格"，顺序在他背后被同步重排时，
+    //   光标留在原格比追着某条数据跳走更不惊扰。
+    //   且"按 id 找回"要求重建前后有稳定的身份映射，而双缓冲快照在
+    //   end_write 时整块换指针（见 show_todo_list 里 card/data mismatch 的
+    //   注释），同一下标可能就是另一个条目 —— 身份映射本身不可靠，不值得修。
+    //
+    // 代价（已知且接受）：同步真把顺序改了时，光标可能指向另一个条目。
+    //   兜底逻辑会把它夹进有效范围，不会越界。
+    //
+    // 兜底：夹到有效范围（列表变短了，或重建后卡片数减少）
     if (s_selected_index >= static_cast<int>(visible_count)) {
         s_selected_index = visible_count > 0 ? static_cast<int>(visible_count) - 1 : 0;
     }
@@ -2054,6 +2086,29 @@ bool update_todo_page(const struct tm &local)
     //   所以同步期间这里一直是"表非空但发不出去"，属正常等待而非失败。
     flush_pending_when_writable();
 
+    // ★★★ 消费"新快照已发布"的跨任务刷新请求（2026-09-17，修 TLSF 池并发损坏）。
+    //
+    //   网络任务在 xiaomi_todo_page_on_new_snapshot() 里只置标志 + notify，
+    //   真正的 show_todo_list() 在这里执行 —— 本函数运行在 ui_task 上下文，
+    //   其调用链（ui_views.cpp:645，持 Lvgl_lock）保证了 LVGL 访问被串行化。
+    //
+    //   ★ 取后立即清零：否则每轮都重建列表（反射屏 ~1s）。
+    //   ★ from_snapshot=true 跳过 kSyncing 守卫：网络任务可能在 UI 任务更新
+    //     s_last_status 之前就发布了快照，两者时序不确定；而"快照已发布"本身
+    //     就是数据最新的权威证明，与同步状态机无关。
+    //
+    //   ★ 必须 return true：本页不自己调 lv_refr_now（全文件零处调用），
+    //     刷新完全靠这里的返回值上抛给 ui_views 的 refresh_now。
+    //     返回 false 会让重建后的列表停在屏外（反射屏不刷新就不动）。
+    bool refresh_from_snapshot = false;
+    if (s_todo_refresh_requested) {
+        s_todo_refresh_requested = false;
+        refresh_from_snapshot = s_todo_refresh_from_snapshot;
+        s_todo_refresh_from_snapshot = false;
+        show_todo_list(refresh_from_snapshot);
+        return true;
+    }
+
     // ★ kFailed 也放行列表：有快照数据时它仍然有效（只是本轮同步失败）。
     //   否则"写回成功后触发的那轮同步 401"会把刚勾好的列表整屏清空。
     if (status == XiaomiNoteSyncStatus::kSuccess ||
@@ -2094,13 +2149,52 @@ bool update_todo_page(const struct tm &local)
 //
 //    注意 show_todo_list() 内部自己有版本守卫（snap.version 未变则早退），
 //    所以这里无条件调用不会造成重复重建。
+//
+// ★★★ 2026-09-17 二次修复：本函数【不得直接操作 LVGL】（TLSF 池并发损坏）。
+//
+//    上面那段注释结尾原本写着"只做入队不阻塞，故可安全地在同步任务上下文里
+//    调用" —— 但实现是【同步直调】show_todo_list()，根本没入队。这是全项目
+//    唯一的跨任务直操作 LVGL 的违例（其余都是"写共享状态 + notify_ui_task"，
+//    见 airkan_remote.cpp 的注释约定）。
+//
+//    崩溃现场（coredump 实证）：
+//      · exccause 0x1d StoreProhibited，excvaddr 0x80013（垃圾小地址）
+//      · pc 落在 lv_tlsf.c remove_free_block 的 `next->prev_free = prev`
+//      · control=0x3c8109e8 正是 nm 查到的 s_lvgl_pool 首地址
+//      · block=0x3c817490 = 池内 +27304，是池内真实块（非越池写）
+//      → free-list 双向指针被写坏，块头读出垃圾指针后写入 → 崩
+//      触发点 lv_mem_buf_get(400) 在 draw_bg() 里，是【受害者不是元凶】。
+//
+//    竞争双方：
+//      A) network_sync 任务：本回调 → rebuild_todo_list() → lv_obj_del()
+//         把块归还进 TLSF 池（无锁）
+//      B) LVGL 任务：lv_timer_handler() → draw_bg() → lv_mem_buf_get()
+//         遍历同一条 free-list（持有 lvgl_mux，但 A 根本没取锁 → 挡不住）
+//
+//    为什么不能就地加锁：rebuild_todo_list() 在反射屏上要 ~1s，网络任务持锁
+//    1s 会掐住 lv_timer_handler() 让整屏卡死，并可能触发 lvgl_bsp.cpp 里
+//    "持锁 60s 视为 stall → esp_restart()" 的健康检查。
+//
+//    修法：本回调只置请求标志 + 唤醒 ui_task。show_todo_list() 改由
+//    update_todo_page() 消费 —— 那条路径在 ui_task 上下文中持有 Lvgl_lock。
+//    flush_pending_when_writable() 保留在同步任务执行：它是纯业务逻辑
+//    （只动 s_pending[] 与写回队列，不碰 LVGL），且必须在此刻执行才能
+//    抓住"eTag 素材刚好就绪"的窗口。
 void xiaomi_todo_page_on_new_snapshot()
 {
     ++s_diag.ns_calls;
+    // 纯业务逻辑，不碰 LVGL —— 保留在本任务上下文（时机敏感，不可延后）。
     flush_pending_when_writable();
-    if (s_screen) {
-        show_todo_list(/*from_snapshot=*/true);
+
+    // 页面未建时不必请求：build_todo_page() 会自己走一次初始刷新。
+    if (!s_screen) {
+        return;
     }
+
+    // 只请求、不执行。ui_task 会在下一轮 update_todo_page() 里持锁完成重建。
+    s_todo_refresh_from_snapshot = true;
+    s_todo_refresh_requested = true;
+    notify_ui_task();
 }
 
 void clear_todo_page_object_refs()
@@ -2115,6 +2209,10 @@ void clear_todo_page_object_refs()
     s_last_snapshot_version = 0;
     s_last_write_result = XiaomiTodoWriteResult::kIdle;
     s_pending_count = 0;   // 页面销毁时丢弃未提交意图（避免指向已重建的列表）
+    // 页面销毁时丢弃未消费的刷新请求 —— 新页面由 build_todo_page 自己走初始刷新，
+    // 残留的请求会在重建后多刷一次（反射屏 ~1s）。
+    s_todo_refresh_requested = false;
+    s_todo_refresh_from_snapshot = false;
     s_selected_index = 0;
     s_detail_open = false;
     s_detail_dirty_needs_rebuild = false;  // 页面销毁，脏标记随列表一起作废
@@ -2161,6 +2259,7 @@ void move_todo_selection(int direction)
 // 一级界面：按下 OK 后调用。
 //   立即 rebuild_todo_list()：排序把已完成项沉底 + 勾线/删除线/颜色一次到位。
 //   不等 show_todo_list() 的版本/同步守卫 —— 同步期间勾选会被挡住。
+//   ★ 光标留在原下标（重建一律不按 id 找回，见 rebuild_todo_list 的"光标策略"）。
 void toggle_selected_card_done()
 {
     if (s_selected_index < 0 ||
@@ -2211,7 +2310,8 @@ void toggle_selected_card_done()
     //   rebuild_todo_list() 内部会：
     //     1. 按 pending overlay 排序（勾了的沉底）
     //     2. 重建所有卡片（样式与排序一步到位）
-    //     3. 按 id 找回原选中项（光标不漂移）
+    //     3. 保留光标原下标 —— "勾完第 N 条，光标还在第 N 格"
+    //        （重建一律不按 id 找回，见 rebuild_todo_list 内的"光标策略"）
     rebuild_todo_list();
 
     ESP_LOGI(kTag, "todo %s -> %d (pending + rebuild)",
