@@ -15,6 +15,8 @@
 #include "ui_work_status.h"
 #include "ui_xiaozhi.h"
 #include "ui_miplay_player.h"
+#include "ui_xiaomi_notes.h"
+#include "ui_todo_page.h"
 #include "weather_state.h"
 #include "work_page_ids.h"
 
@@ -49,6 +51,12 @@ bool update_visible_work_page_body(const struct tm &local,
     }
     if (state.miplay_player) {
         changed |= update_miplay_player_page(local);
+    }
+    if (state.xiaomi_notes) {
+        changed |= update_xiaomi_notes_page(local);
+    }
+    if (state.todo) {
+        changed |= update_todo_page(local);
     }
     return changed;
 }

@@ -23,6 +23,7 @@
 #include "ui_runtime_schedule.h"
 #include "ui_task_notify.h"
 #include "ui_work_page_catalog.h"
+#include "ui_xiaomi_login_qr.h"
 #include "wifi_portal_state.h"
 
 #include "esp_sleep.h"
@@ -357,6 +358,18 @@ void button_task(void *)
                 cancel_network_diagnostics_sync();
                 network_diag_page_clear();
                 return_to_system_settings_item(kSystemSettingsNetworkDiagItem, now);
+                key_long_handled = true;
+                notify_ui_task();
+            } else if (!key_long_handled &&
+                       qr_login_page_active() &&
+                       button_press_is_long(now - key_pressed_since)) {
+                // ★ 只置请求标志，不直接调 xiaomi_login_qr_hide()（2026-09-17）。
+                //   本任务非 LVGL 上下文，直调会让 hide() 内部的
+                //   lv_timer_del + lv_obj_del + show_page 与 LVGL 任务并发写坏
+                //   TLSF 池 free-list → StoreProhibited。
+                //   hide() 改由该页 500ms 轮询定时器在 lv_timer_handler() 内执行。
+                xiaomi_login_qr_request_hide();
+                return_to_system_settings_item(kSystemSettingsXiaomiLoginItem, now);
                 key_long_handled = true;
                 notify_ui_task();
             }

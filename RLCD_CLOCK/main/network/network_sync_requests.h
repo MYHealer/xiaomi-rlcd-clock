@@ -20,6 +20,7 @@ struct NetworkSyncRequestSnapshot {
     uint32_t manual_saying_settings_generation = 0;
     bool visible_weather = false;
     bool visible_saying = false;
+    bool visible_xiaomi_notes = false;
     bool diagnostics = false;
     uint32_t diagnostics_generation = 0;
     uint32_t diagnostics_settings_generation = 0;
@@ -59,6 +60,7 @@ inline bool NetworkSyncRequestSnapshot::still_owned_by(
                  current.manual_saying_generation)) &&
            (!visible_weather || current.visible_weather) &&
            (!visible_saying || current.visible_saying) &&
+           (!visible_xiaomi_notes || current.visible_xiaomi_notes) &&
            (!diagnostics ||
             (current.diagnostics &&
              diagnostics_generation == current.diagnostics_generation));

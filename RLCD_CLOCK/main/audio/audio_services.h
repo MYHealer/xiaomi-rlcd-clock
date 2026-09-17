@@ -44,3 +44,7 @@ void stop_miplay_audio_session();
 int write_stereo_speaker(const int16_t *stereo_samples, size_t frame_count, int sample_rate);
 // 直接设置 codec 音量（不检查会话状态）。
 void apply_codec_volume_direct(int volume_percent);
+// I2S 实际写入字节计数（ESP-NOW 音频对齐用）
+uint64_t audio_get_i2s_bytes_written(void);
+// 设置 Sonic 变速不变调速度（多设备音频对齐，1.0=常速）
+void miplay_set_sonic_speed(float speed);

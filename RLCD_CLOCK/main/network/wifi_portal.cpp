@@ -27,7 +27,10 @@
 #include "chime_runtime_state_internal.h"
 #include "miplay_remote.h"
 #include "miplay_media_state.h"
+#include "espnow_sync.h"
+#include "espnow_audio_sync.h"
 #include "ui_task_notify.h"
+#include "ui_visible_data_sync.h" /* set_casting_session_active: 投屏期间停后台 HTTPS */
 #include "xiaozhi_ai.h"
 #include "active_work_page_state_internal.h"
 #include "ui_work_page_catalog.h"
@@ -1225,17 +1228,26 @@ static void wifi_event_handler(void *,
             return ok;
         }, []() {
             stop_miplay_audio_session();
+            espnow_sync_deinit();
+            audio_sync_reset();   /* 复位 Sonic 四档状态机 */
             miplay_media_state_set(kMiPlayMediaIdle);
             miplay_remote_reset_connected();
             miplay_media_clear();
+            /* 投屏结束 → 恢复后台天气/一言/笔记同步 */
+            set_casting_session_active(false);
             if (active_work_page_load() == kWorkPageMiPlayPlayer) {
+                force_disable_work_page_runtime(kWorkPageMiPlayPlayer);
                 active_work_page_store(first_enabled_work_page());
                 notify_ui_task();
-                ESP_LOGI(TAG, "MiPlay stream ended -> return to home page");
+                ESP_LOGI(TAG, "MiPlay stream ended -> disable player, return to home page");
             }
         });
         miplay_remote_set_connection_callback([](bool connected) {
             if (connected) {
+                /* 投屏开始 → 停掉后台 HTTPS，把内部 RAM 让给音频 DMA 与屏幕 SPI。
+                 * 这是"音乐模式按需开关组件"的硬开关点：天气/一言/笔记三条
+                 * TLS 在投屏期间会抢那 ~4KB 谷值内存，是无声与残留的元凶。 */
+                set_casting_session_active(true);
                 // 强制启用播放页（仅内存态，不在 PSRAM 栈写 NVS）。
                 if (!is_work_page_enabled(kWorkPageMiPlayPlayer)) {
                     force_enable_work_page_runtime(kWorkPageMiPlayPlayer);
@@ -1244,9 +1256,13 @@ static void wifi_event_handler(void *,
                 notify_ui_task();
                 ESP_LOGI(TAG, "MiPlay connected -> switch to player page");
             } else if (active_work_page_load() == kWorkPageMiPlayPlayer) {
+                set_casting_session_active(false); /* 恢复后台同步 */
+                force_disable_work_page_runtime(kWorkPageMiPlayPlayer);
                 active_work_page_store(first_enabled_work_page());
                 notify_ui_task();
-                ESP_LOGI(TAG, "MiPlay disconnected -> return to home page");
+                ESP_LOGI(TAG, "MiPlay disconnected -> disable player, return to home page");
+            } else {
+                set_casting_session_active(false);
             }
         });
         // 音量统一：MiPlay 手机端调音量 → 走设备硬件音量 + NVS 持久化。
@@ -1277,6 +1293,7 @@ static void wifi_event_handler(void *,
                 }
                 if (position_ms > 0) {
                     miplay_media_position_update(position_ms);
+                    // 广播由 UI 任务负责，这里不发——手机回调仅约 1Hz
                 }
             });
         // 暂停/恢复 → 更新 UI 状态。
@@ -1286,6 +1303,9 @@ static void wifi_event_handler(void *,
                 ESP_LOGI(TAG, "MiPlay pause state: %s", paused ? "paused" : "playing");
             });
         if (miplay_remote_start() == ESP_OK) {
+            espnow_sync_init();
+            audio_sync_reset();
+            audio_sync_set_frame_ms(20);   /* AAC 帧 20ms */
             if (!network_awake_lock_active()) {
                 (void)acquire_network_awake_lock();
             }

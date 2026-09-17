@@ -19,6 +19,8 @@ using network_config_nvs::ScopedNvsHandle;
 using network_config_nvs::write_changed_nvs_u8;
 using network_page_storage::kPageMaskV6Key;
 using network_page_storage::kPageMaskV7Key;
+using network_page_storage::kPageMaskV8Key;
+using network_page_storage::kPageMaskV9Key;
 using network_page_storage::write_work_page_order_nvs;
 using network_config_keys::kXiaozhiAutoReturnKey;
 using network_config_keys::kGalleryRotationKey;
@@ -133,7 +135,7 @@ bool set_work_page_enabled_mask_setting(WorkPageMask page_mask)
     const WorkPageMask mask = normalize_work_page_enabled_mask(page_mask);
     if (!save_changed_u16_setting(kNvsActionSavingPageSettings,
                                   kNvsFailureContextPageSettings,
-                                  kPageMaskV7Key,
+                                  kPageMaskV9Key,
                                   static_cast<uint16_t>(mask))) {
         return false;
     }

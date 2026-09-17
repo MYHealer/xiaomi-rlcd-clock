@@ -20,6 +20,8 @@ struct MiPlayMediaSnapshot {
     bool paused = false;
     int64_t position_ms = 0;
     int64_t duration_ms = 0;
+    int64_t anchor_us = 0;      // esp_timer 锚点（0 = 冻结，不插值）
+    int32_t accum_ms = 0;       // 锚点时刻的位置快照
     char title[64] = "";
     char artist[64] = "";
     char album[64] = "";
@@ -33,6 +35,9 @@ struct MiPlayLyricSnapshot {
 
 // 媒体状态读取
 MiPlayMediaSnapshot miplay_media_snapshot_load();
+
+// 带本地插值的播放位置（进度条用，比 snapshot.position_ms 更平滑）
+int64_t miplay_media_position_interpolated();
 
 // 媒体状态写入（由 MiPlay 回调调用）
 void miplay_media_state_set(MiPlayMediaState state);
@@ -51,3 +56,6 @@ void miplay_lyric_clear();
 // 播放/暂停切换（遥控器调用）
 bool miplay_media_is_active();
 void miplay_media_toggle_pause();
+
+// ESP-NOW 同步：微调播放位置锚点（正=往后跳，负=往前跳）
+void miplay_media_position_adjust(int32_t delta_ms);

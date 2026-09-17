@@ -87,8 +87,10 @@ EXT_RAM_BSS_ATTR LoadedSavedConfig s_loaded_saved_config_workspace;
 static_assert(kWorkPageCount <= 16, "work page enabled mask is stored as WorkPageMask (uint16_t)");
 static_assert((kPageMaskV4KnownBits & work_page_mask_bit(kWorkPageXiaozhiAI)) == 0,
               "page mask v4 must not include Xiaozhi AI page");
-static_assert(kPageMaskV5KnownBits == static_cast<WorkPageMask>((1U << kWorkPageCount) - 1U),
-              "page mask v5 must cover every current work page");
+static_assert(kPageMaskV5KnownBits ==
+                  static_cast<WorkPageMask>(((1U << kWorkPageCount) - 1U) &
+                                            ~(1U << kWorkPageMiPlayPlayer)),
+              "page mask v5 must cover every current work page except MiPlayPlayer");
 static_assert((kPageMaskV5KnownBits & kWeatherBoardPageMask) == kWeatherBoardPageMask,
               "weather board page must be covered by the current page mask");
 static_assert((kPageMaskV5KnownBits & kFlipClockPageMask) == kFlipClockPageMask,
@@ -108,7 +110,7 @@ constexpr bool nvs_u8_to_bool(uint8_t value)
     return value != 0;
 }
 
-bool apply_loaded_page_config(uint8_t page_mask,
+bool apply_loaded_page_config(WorkPageMask page_mask,
                               const uint8_t *page_order,
                               bool have_page_order)
 {
@@ -119,7 +121,7 @@ bool apply_loaded_page_config(uint8_t page_mask,
     } else {
         normalize_work_page_order();
     }
-    uint8_t runtime_mask = online_mask;
+    WorkPageMask runtime_mask = online_mask;
     if (offline_mode_enabled_load()) {
         runtime_mask = work_page_mask_for_offline_mode(online_mask);
         if (runtime_mask != online_mask) {
@@ -196,6 +198,10 @@ void read_saved_config(nvs_handle_t nvs, LoadedSavedConfig *loaded)
     loaded->volume = chime.volume;
     loaded->sound = chime.sound;
     loaded->page_mask = read_saved_page_mask(nvs);
+    ESP_LOGI(TAG, "loaded page_mask=0x%04X (Notes=%d Todo=%d)",
+             static_cast<unsigned>(loaded->page_mask),
+             (loaded->page_mask >> kWorkPageXiaomiNotes) & 1,
+             (loaded->page_mask >> kWorkPageTodo) & 1);
     loaded->offline = read_nvs_u8_or_default(nvs, kOfflineModeKey, 0);
     loaded->xiaozhi_auto_return = read_nvs_u8_or_default(
         nvs, kXiaozhiAutoReturnKey, kDefaultXiaozhiAutoReturnEnabled ? 1 : 0);

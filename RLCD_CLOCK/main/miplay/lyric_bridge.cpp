@@ -82,11 +82,11 @@ extern "C" void lyric_bridge_poll(void)
     // 1. 检查歌词是否新加载完成
     push_lyrics_to_miplay();
 
-    // 2. 同步播放进度 → 歌词行索引
+    // 2. 同步播放进度 → 歌词行索引（使用本地插值位置）
     MiPlayMediaSnapshot snap = miplay_media_snapshot_load();
     if (snap.state == kMiPlayMediaIdle) return;
 
-    int64_t pos_ms = snap.position_ms;
+    int64_t pos_ms = miplay_media_position_interpolated();
     // 位置变化小于 200ms 时跳过，减少无意义更新
     if (pos_ms == s_last_sync_pos_ms) return;
     s_last_sync_pos_ms = pos_ms;

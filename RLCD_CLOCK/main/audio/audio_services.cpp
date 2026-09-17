@@ -12,8 +12,13 @@
 #include "checked_size.h"
 #include "codec_bsp.h"
 #include "power_services_internal.h"
+#include "espnow_sync.h"
+#include "espnow_audio_sync.h"
+#include "esp_ae_sonic.h"
+#include "esp_timer.h"
 
 #include <atomic>
+#include <climits>
 #include <cstddef>
 #include <new>
 
@@ -502,10 +507,44 @@ static constexpr const char *kMiplayCodecName = "es8311";
 
 // Ring buffer 解耦：解码线程写入 ring buffer，独立任务阻塞写 I2S。
 // 32KB ≈ 85ms @48kHz/2ch/16bit，吸收 WiFi 抖动 + 解码延迟。
+//
+// ★ 存储区必须放 PSRAM：小米笔记常驻后内部 RAM 只剩 ~10KB（largest ~3.5KB），
+//   xRingbufferCreate() 需要 32KB *连续* 内部 RAM → 必失败 → 音频会话放弃启动
+//   → write_stereo_speaker() 静默丢弃全部 PCM（症状：RTP 在流但完全无声）。
+//   改用 CreateStatic + PSRAM 存储区规避。控制块用静态小对象，避免碎片化。
 static constexpr size_t kMiplayRingBufSize = 32 * 1024;
 static RingbufHandle_t s_miplay_ringbuf = nullptr;
+static uint8_t *s_miplay_ringbuf_storage = nullptr;
+static StaticRingbuffer_t s_miplay_ringbuf_ctrl;
 static TaskHandle_t s_miplay_out_task = nullptr;
 static volatile bool s_miplay_out_running = false;
+
+// I2S 实际写入字节计数（ESP-NOW 音频对齐用，32位原子读取）
+static volatile uint32_t s_i2s_bytes_written = 0;
+
+// miplay_ao 任务 PSRAM 静态栈（内部 SRAM 碎片化导致 xTaskCreate 分配不足）
+static constexpr uint32_t kMiplayAoStackSize = 8192;
+static StackType_t *s_miplay_ao_stack = nullptr;
+static StaticTask_t s_miplay_ao_tcb;
+
+// Sonic 变速不变调（多设备音频对齐执行器）
+static esp_ae_sonic_handle_t s_sonic_handle = nullptr;
+static int16_t *s_sonic_out_buf = nullptr;   /* PSRAM，process 输出缓冲 */
+static constexpr size_t kSonicOutBufSamples = 4096; /* sample points（stereo = 16384 bytes） */
+static volatile float s_sonic_speed = 1.0f;
+
+void miplay_set_sonic_speed(float speed)
+{
+    s_sonic_speed = speed;
+    if (s_sonic_handle) {
+        esp_ae_sonic_set_speed(s_sonic_handle, speed);
+    }
+}
+
+uint64_t audio_get_i2s_bytes_written(void)
+{
+    return s_i2s_bytes_written;
+}
 
 static void miplay_audio_out_task(void *)
 {
@@ -517,7 +556,24 @@ static void miplay_audio_out_task(void *)
             continue;
         }
         if (s_audio_codec && s_miplay_speaker_open) {
-            s_audio_codec->CodecPort_PlayWrite(item, item_size);
+            float spd = s_sonic_speed;
+            /* speed ≈ 1.0 时绕过 Sonic 直通：避免内部 look-ahead 缓冲导致 I2S 欠载卡顿 */
+            if (s_sonic_handle && s_sonic_out_buf && (spd < 0.995f || spd > 1.005f)) {
+                int16_t *in = (int16_t *)item;
+                uint32_t sample_points = item_size / (2 * sizeof(int16_t));
+                esp_ae_sonic_in_data_t  sin  = { .samples = in,  .num = sample_points };
+                esp_ae_sonic_out_data_t sout = { .samples = s_sonic_out_buf,
+                                                 .needed_num = sample_points };
+                esp_ae_sonic_process(s_sonic_handle, &sin, &sout);
+                if (sout.out_num > 0) {
+                    size_t out_bytes = sout.out_num * 2 * sizeof(int16_t);
+                    s_audio_codec->CodecPort_PlayWrite(s_sonic_out_buf, out_bytes);
+                    s_i2s_bytes_written += out_bytes;
+                }
+            } else {
+                s_audio_codec->CodecPort_PlayWrite(item, item_size);
+                s_i2s_bytes_written += item_size;
+            }
         }
         vRingbufferReturnItem(s_miplay_ringbuf, item);
     }
@@ -552,24 +608,82 @@ bool start_miplay_audio_session()
     s_miplay_applied_volume = -1;
 
     // 创建 ring buffer + 输出任务：解码线程不再被 I2S 阻塞。
-    s_miplay_ringbuf = xRingbufferCreate(kMiplayRingBufSize, RINGBUF_TYPE_BYTEBUF);
+    // 存储区放 PSRAM（内部 RAM 已被小米笔记挤压到不足 4KB 连续块）。
+    s_miplay_ringbuf_storage = (uint8_t *)heap_caps_malloc(
+        kMiplayRingBufSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (s_miplay_ringbuf_storage) {
+        s_miplay_ringbuf = xRingbufferCreateStatic(
+            kMiplayRingBufSize, RINGBUF_TYPE_BYTEBUF,
+            s_miplay_ringbuf_storage, &s_miplay_ringbuf_ctrl);
+    }
     if (!s_miplay_ringbuf) {
-        ESP_LOGW(TAG, "miplay ringbuf alloc failed");
+        ESP_LOGW(TAG, "miplay ringbuf alloc failed (psram=%p)",
+                 (void *)s_miplay_ringbuf_storage);
+        if (s_miplay_ringbuf_storage) {
+            heap_caps_free(s_miplay_ringbuf_storage);
+            s_miplay_ringbuf_storage = nullptr;
+        }
         s_miplay_session_active = false;
         audio_finish_playback();
         return false;
     }
+    s_i2s_bytes_written = 0;
+    /* ── Sonic 变速不变调处理器：暂时不创建（2026-09-17）──
+     * 多设备 ESP-NOW 延迟同步（drift → Sonic 速度）实现尚不完善，
+     * 已在 ui_miplay_player.cpp 停用并固定 speed=1.0。
+     * 既然执行器恒不走（见下方 miplay_audio_out_task 中
+     * `spd < 0.995f || spd > 1.005f` 判定恒为假），此处不再 open ——
+     * 省下 esp_ae_sonic 的内部工作缓冲 + 16KB PSRAM 输出缓冲。
+     * 恢复同步时，把下面这段 #if 0 打开即可（两个头文件也需保留）。
+     *
+     * 注意 s_sonic_handle 保持 nullptr 是安全状态：
+     *   miplay_set_sonic_speed() 只在 handle 非空时调用库函数；
+     *   miplay_audio_out_task() 会因 handle 为空而直接走直通分支。
+     */
+#if 0
+    esp_ae_sonic_cfg_t sonic_cfg = {
+        .sample_rate = 48000,   /* MiPlay AAC 解码输出 48kHz */
+        .channel = 2,
+        .bits_per_sample = 16,
+    };
+    esp_ae_err_t ae_err = esp_ae_sonic_open(&sonic_cfg, &s_sonic_handle);
+    if (ae_err == ESP_AE_ERR_OK && s_sonic_handle) {
+        esp_ae_sonic_set_speed(s_sonic_handle, 1.0f);
+        s_sonic_out_buf = (int16_t *)heap_caps_malloc(
+            kSonicOutBufSamples * 2 * sizeof(int16_t), MALLOC_CAP_SPIRAM);
+        ESP_LOGI(TAG, "Sonic ready (multi-device sync actuator)");
+    } else {
+        ESP_LOGW(TAG, "Sonic open failed: %d — sync disabled", ae_err);
+        s_sonic_handle = nullptr;
+        s_sonic_out_buf = nullptr;
+    }
+#else
+    s_sonic_handle = nullptr;
+    s_sonic_out_buf = nullptr;
+    ESP_LOGI(TAG, "Sonic disabled (espnow sync pending rework)");
+#endif
     s_miplay_out_running = true;
-    if (xTaskCreatePinnedToCore(miplay_audio_out_task, "miplay_ao", 4096,
-                                nullptr, 5, &s_miplay_out_task, 1) != pdPASS) {
-        ESP_LOGW(TAG, "miplay audio out task create failed");
+    if (!s_miplay_ao_stack) {
+        s_miplay_ao_stack = (StackType_t *)heap_caps_malloc(
+            kMiplayAoStackSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    }
+    if (!s_miplay_ao_stack) {
+        ESP_LOGW(TAG, "miplay_ao PSRAM stack alloc failed");
         s_miplay_out_running = false;
         vRingbufferDelete(s_miplay_ringbuf);
         s_miplay_ringbuf = nullptr;
+        if (s_miplay_ringbuf_storage) {
+            heap_caps_free(s_miplay_ringbuf_storage);
+            s_miplay_ringbuf_storage = nullptr;
+        }
         s_miplay_session_active = false;
         audio_finish_playback();
         return false;
     }
+    memset(&s_miplay_ao_tcb, 0, sizeof(s_miplay_ao_tcb));
+    s_miplay_out_task = xTaskCreateStaticPinnedToCore(
+        miplay_audio_out_task, "miplay_ao", kMiplayAoStackSize,
+        nullptr, 5, s_miplay_ao_stack, &s_miplay_ao_tcb, 1);
     ESP_LOGI(TAG, "miplay audio session started (ringbuf=%uKB)", (unsigned)(kMiplayRingBufSize / 1024));
     return true;
 }
@@ -590,6 +704,21 @@ void stop_miplay_audio_session()
         vRingbufferDelete(s_miplay_ringbuf);
         s_miplay_ringbuf = nullptr;
     }
+    // 静态 ring buffer：存储区由我们管理，必须显式归还 PSRAM。
+    if (s_miplay_ringbuf_storage) {
+        heap_caps_free(s_miplay_ringbuf_storage);
+        s_miplay_ringbuf_storage = nullptr;
+    }
+    /* 销毁 Sonic 处理器 */
+    if (s_sonic_handle) {
+        esp_ae_sonic_close(s_sonic_handle);
+        s_sonic_handle = nullptr;
+    }
+    if (s_sonic_out_buf) {
+        heap_caps_free(s_sonic_out_buf);
+        s_sonic_out_buf = nullptr;
+    }
+    s_sonic_speed = 1.0f;
     if (s_audio_codec && s_miplay_speaker_open) {
         s_audio_codec->CodecPort_CloseSpeaker();
     }

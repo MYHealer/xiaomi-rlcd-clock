@@ -12,7 +12,9 @@ inline constexpr int kWorkPageHistory = 5;
 inline constexpr int kWorkPageXiaozhiAI = 6;
 inline constexpr int kWorkPageAggregateClock = 7;
 inline constexpr int kWorkPageMiPlayPlayer = 8;
-inline constexpr int kWorkPageCount = 9;
+inline constexpr int kWorkPageXiaomiNotes = 9;
+inline constexpr int kWorkPageTodo = 10;
+inline constexpr int kWorkPageCount = 11;
 
 // 9 页需要 9 位，uint8_t 不够。
 using WorkPageMask = uint16_t;
@@ -27,13 +29,13 @@ constexpr bool is_valid_work_page_id(int page)
 
 static_assert(kWorkPageWeatherClock == 0,
               "work page ids must start at weather clock zero");
-static_assert(kWorkPageCount == kWorkPageMiPlayPlayer + 1,
+static_assert(kWorkPageCount == kWorkPageTodo + 1,
               "work page count must match the last work page id");
 static_assert(kDisplaySettingsPageItemCount == kWorkPageCount,
               "display page setting count must match work page count");
 static_assert(is_valid_work_page_id(kWorkPageWeatherClock),
               "first work page id must be valid");
-static_assert(is_valid_work_page_id(kWorkPageMiPlayPlayer),
+static_assert(is_valid_work_page_id(kWorkPageTodo),
               "last work page id must be valid");
 static_assert(!is_valid_work_page_id(-1),
               "negative work page ids must be rejected");

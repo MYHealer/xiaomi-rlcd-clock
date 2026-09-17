@@ -16,6 +16,7 @@
 
 #include "freertos/task.h"
 
+#include <esp_log.h>
 #include <stdint.h>
 
 namespace {
@@ -26,6 +27,7 @@ constexpr EventBits_t kNetworkRequestClearBits = kProvisioningSyncBit |
                                                  kManualSayingSyncBit |
                                                  kVisibleWeatherSyncBit |
                                                  kVisibleSayingSyncBit |
+                                                 kVisibleXiaomiNotesSyncBit |
                                                  kNetworkDiagBit |
                                                  kOtaCheckBit |
                                                  kOtaInstallBit;
@@ -139,6 +141,9 @@ void clear_requested_visible_syncs(const NetworkSyncRequestSnapshot &requests)
     if (requests.visible_saying) {
         bits |= kVisibleSayingSyncBit;
     }
+    // Do NOT clear kVisibleXiaomiNotesSyncBit here — it is cleared
+    // separately after xiaomi_note_fetch_entries() completes in the
+    // connected sync window, which runs after weather/saying.
     if (bits != 0) {
         app_event_group_clear_bits(bits);
     }
@@ -190,6 +195,11 @@ NetworkSyncRequestSnapshot snapshot_network_sync_requests()
         }
     }
 
+    if (bits & kVisibleXiaomiNotesSyncBit) {
+        ESP_LOGI("sync_req", "snapshot: xiaomi notes bit SET (bits=0x%08lX)",
+                 static_cast<unsigned long>(bits));
+    }
+
     NetworkSyncRequestSnapshot requests;
     requests.provisioning =
         (bits & kProvisioningSyncBit) != 0 &&
@@ -232,6 +242,7 @@ NetworkSyncRequestSnapshot snapshot_network_sync_requests()
     }
     requests.visible_weather = (bits & kVisibleWeatherSyncBit) != 0;
     requests.visible_saying = (bits & kVisibleSayingSyncBit) != 0;
+    requests.visible_xiaomi_notes = (bits & kVisibleXiaomiNotesSyncBit) != 0;
     requests.diagnostics = (bits & kNetworkDiagBit) != 0;
     if (requests.diagnostics) {
         requests.diagnostics_generation =
@@ -275,6 +286,9 @@ EventBits_t network_sync_request_bits(const NetworkSyncRequestSnapshot &requests
     }
     if (requests.visible_saying) {
         bits |= kVisibleSayingSyncBit;
+    }
+    if (requests.visible_xiaomi_notes) {
+        bits |= kVisibleXiaomiNotesSyncBit;
     }
     if (requests.diagnostics) {
         bits |= kNetworkDiagBit;
@@ -341,7 +355,7 @@ void finish_unconfigured_network_requests(const NetworkSyncRequestSnapshot &requ
 void finish_low_battery_network_requests(const NetworkSyncRequestSnapshot &requests)
 {
     if (!requests.weather_due() && !requests.saying_due() &&
-        !requests.diagnostics) {
+        !requests.visible_xiaomi_notes && !requests.diagnostics) {
         return;
     }
     finish_requested_settings_sync(requests.manual_weather,
@@ -359,6 +373,9 @@ void finish_low_battery_network_requests(const NetworkSyncRequestSnapshot &reque
                                    requests.manual_saying_settings_generation,
                                    true);
     clear_requested_visible_syncs(requests);
+    if (requests.visible_xiaomi_notes) {
+        app_event_group_clear_bits(kVisibleXiaomiNotesSyncBit);
+    }
     if (requests.diagnostics) {
         network_diag_finish_with_status(kNetworkSyncLowBatterySkipped);
         finish_settings_sync_and_clear_bit(kSettingsSyncNetworkDiag,
@@ -395,6 +412,9 @@ void finish_failed_sync_requests(const NetworkSyncRequestSnapshot &requests)
                                            kManualSayingSyncBit,
                                            requests.manual_saying_generation,
                                            requests.manual_saying_settings_generation);
+    }
+    if (requests.visible_xiaomi_notes) {
+        notify_ui_task();
     }
     clear_requested_visible_syncs(requests);
 }
@@ -440,6 +460,9 @@ void finish_successful_sync_requests(const NetworkSyncRequestSnapshot &requests,
     // A successful saying publication wakes the UI in daily_saying.cpp.
     // Preserve the failure wake so a visible page can leave its pending state.
     if (requests.visible_saying && !saying_ok) {
+        notify_ui_task();
+    }
+    if (requests.visible_xiaomi_notes) {
         notify_ui_task();
     }
     clear_requested_visible_syncs(requests);

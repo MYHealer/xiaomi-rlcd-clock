@@ -23,6 +23,9 @@
 #include "network_sync_request_generation_internal.h"
 #include "saved_config_loader_internal.h"
 #include "wifi_radio_services_internal.h"
+#include "xiaomi_note_state.h"
+#include "xiaomi_note_selftest.h"
+#include "tf_cardInit.h"
 #include "ntp_runtime_state_internal.h"
 #include "ota_runtime_state_internal.h"
 #include "ota_services.h"
@@ -46,10 +49,14 @@
 #include <esp_event.h>
 #include <esp_log.h>
 #include <esp_netif.h>
+#include <esp_heap_caps.h>
+#include <esp_wifi.h>
+#include <esp_netif.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <nvs_flash.h>
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
 
@@ -332,8 +339,15 @@ extern "C" void app_main(void)
     load_hourly_sensor_history();
     reset_daily_saying_cache();
     custom_assets_init();
+    tf_card_init();  // Mount SD card early; network task only does file I/O.
 
     (void)load_saved_config();
+    if (xiaomi_note_credentials_configured()) {
+        ESP_LOGI(TAG, "setting xiaomi notes sync bit at boot");
+        app_event_group_set_bits(kVisibleXiaomiNotesSyncBit);
+    } else {
+        ESP_LOGW(TAG, "xiaomi notes credentials not configured after seed");
+    }
     Rtc_Setup(&i2c, 0x51);
     setenv("TZ", "CST-8", 1);
     tzset();
@@ -404,6 +418,10 @@ extern "C" void app_main(void)
     // are retained, so the normal path only checks the ready catalog.
     init_power_management();
     create_regular_app_tasks();
+
+    // 开发期自测后门：等同步完成后打印快照统计与清单子项解析结果。
+    // 只读内存快照、不发网络请求；验完删除本行及 xiaomi_note_selftest.* 即可。
+    xiaomi_note_selftest_start();
 
     if (setup_prompt_playback_pending()) {
         vTaskDelay(pdMS_TO_TICKS(kSetupPromptStartDelayMs));

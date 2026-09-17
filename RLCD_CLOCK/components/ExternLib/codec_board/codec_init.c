@@ -173,11 +173,21 @@ static int _i2s_init(uint8_t port, esp_codec_dev_type_t dev_type, codec_init_cfg
     if (input == false && output == false) {
         return 0;
     }
-    // I2S DMA 缓冲区：12×512=24KB，@48kHz 立体声覆盖 128ms。
+    // I2S DMA 缓冲区：4×128 = 4 块 × 512 字节 = 2KB 数据（@48kHz 立体声 ≈ 10.7ms）。
     // CodecPort_PlayWrite 在解码线程阻塞写入，DMA 满时暂停收包。
-    // 128ms 缓冲吸收 WiFi 抖动 + 解码延迟，参考项目用相同规格。
-    chan_cfg.dma_desc_num = 12;
-    chan_cfg.dma_frame_num = 512;
+    //
+    // ★ 12×512（12 块 × 2048B = 24KB）→ 4×128（4 块 × 512B = 2KB）
+    //   （2026-09-17）。依据实测：i2s_alloc_dma_desc 的分配是【逐块独立】的
+    //   （i2s_common.c:540，失败行 541 即"第 i 个数据缓冲"），
+    //   故决定成败的是【单块能否分配 + 总块数能否排下】，不是"要多少连续内存"。
+    //   实测 dma_free 常年只有 699~1059 字节、dma_largest 256~416，
+    //   24KB/6KB 都远超预算；2KB 总量 + 512 单块才落在可分配区间。
+    //   代价：缓冲 128ms → 10.7ms，抗抖动余量大幅减小。
+    //   ⚠ 若实测出现断音，先把 dma_frame_num 提到 256（单块 1024B）——
+    //     但那要求 dma_largest ≥ 1024，需先解决"启动后 DMA 空间即耗尽"的问题
+    //     （见 sdkconfig.defaults 中 CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL 注释）。
+    chan_cfg.dma_desc_num = 4;
+    chan_cfg.dma_frame_num = 128;
 #ifdef SOC_I2S_SUPPORTS_TDM
     i2s_tdm_slot_mask_t slot_mask = I2S_TDM_SLOT0 | I2S_TDM_SLOT1 | I2S_TDM_SLOT2 | I2S_TDM_SLOT3;
     i2s_tdm_config_t tdm_cfg = {

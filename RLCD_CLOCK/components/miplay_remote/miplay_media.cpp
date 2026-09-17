@@ -71,7 +71,6 @@ constexpr int kRtspRetryBackoffMs = 250;
 
 // 任务栈。
 constexpr uint32_t kRtspTaskStack = 48 * 1024;
-constexpr uint32_t kMediaTaskStack = 128 * 1024;
 
 // WFD 能力声明（对齐 miplay.c 实测值）。
 const char kWfdCapabilities[] =
@@ -480,10 +479,19 @@ struct AacDecoderCtx {
     bool opened = false;
     int sample_rate = 48000;
     int channels = 2;
+    // PCM 输出缓冲区（decoder 生命周期内复用，避免每帧 malloc/free 破坏 PSRAM 堆）
+    static constexpr size_t kPcmBufSize = 2048 * 2 * 2;  // AAC-LC max: 1024 samples * 2ch * 2bytes
+    uint8_t *pcm_buf = nullptr;
 
     bool open()
     {
         if (opened) return true;
+        pcm_buf = static_cast<uint8_t *>(
+            heap_caps_malloc(kPcmBufSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        if (!pcm_buf) {
+            ESP_LOGE(kTag, "PCM buf alloc failed");
+            return false;
+        }
         esp_aac_dec_cfg_t cfg = {};
         cfg.sample_rate = ESP_AUDIO_SAMPLE_RATE_48K;
         cfg.channel = ESP_AUDIO_DUAL;
@@ -493,6 +501,8 @@ struct AacDecoderCtx {
         esp_audio_err_t err = esp_aac_dec_open(&cfg, sizeof(cfg), &handle);
         if (err != ESP_AUDIO_ERR_OK) {
             ESP_LOGE(kTag, "AAC open failed: %d", err);
+            heap_caps_free(pcm_buf);
+            pcm_buf = nullptr;
             return false;
         }
         opened = true;
@@ -516,12 +526,6 @@ struct AacDecoderCtx {
         esp_audio_dec_in_raw_t raw = {};
         raw.buffer = const_cast<uint8_t *>(adts);
         raw.len = frame_len;
-
-        // PCM 输出缓冲：AAC-LC 最大 2048 samples * 2ch * 2bytes = 8KB。
-        constexpr size_t kPcmBufSize = 2048 * 2 * 2;
-        uint8_t *pcm_buf = static_cast<uint8_t *>(
-            heap_caps_malloc(kPcmBufSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-        if (!pcm_buf) return -1;
 
         esp_audio_dec_out_frame_t frame = {};
         frame.buffer = pcm_buf;
@@ -547,7 +551,6 @@ struct AacDecoderCtx {
                 s_write_speaker(pcm, frame_count, sample_rate);
             }
         }
-        free(pcm_buf);
         return static_cast<int>(frame_len);
     }
 
@@ -557,6 +560,10 @@ struct AacDecoderCtx {
             esp_aac_dec_close(handle);
             handle = nullptr;
             opened = false;
+        }
+        if (pcm_buf) {
+            heap_caps_free(pcm_buf);
+            pcm_buf = nullptr;
         }
     }
 };
@@ -842,19 +849,76 @@ m_cleanup:
 
 // ── Image drain 任务 ──
 // 手机在数据 socket 上发的 image 数据（缩略图/封面），RLCD 不需要，直接丢弃。
+//
+// ★ socket/任务泄漏修复（2026-09-17）。
+//
+// 起因：投屏第二次起必失败，socket() 报 errno=23(ENFILE)，随后
+//   multi_sock=-1 → 回落用 rtsp_sock 收 RTP → errno=109(ENOTCONN) → 秒退。
+// 判据（串口实测）：
+//   [RTSP] data socket() failed: image=63 multi=-1 errno=23
+//     internal_free=15883 internal_largest=7680   ← 内存还剩 15KB，不是 OOM
+//   CONFIG_LWIP_MAX_SOCKETS=10                    ← 全局仅 10 个 socket
+//
+// 根因：本任务原先只靠 recv()<=0 退出。会话结束（rtsp_cleanup 关的是
+//   rtsp_sock/multi_sock）时，image_sock 这条 TCP 连接手机侧可能仍开着，
+//   recv() 会【永久阻塞】→ 永远走不到 close(sock) → 每投屏一次泄漏
+//   1 个 socket fd + 1 个任务（12KB PSRAM 栈 + 4KB buf）。
+//   投屏几次即打满 10 个 socket → 后续全部 ENFILE。
+//   连带：miplay_create_task 的 s_task_caps 表仅 8 槽（kMaxTrackedTasks），
+//   被泄漏任务占满后新任务登记不上 → 删除时走错 API → PSRAM 栈也不再释放。
+//
+// 修法：与 miplay_rtsp_run 同一套【换代守卫】范式（见本文件 while
+//   (s_media_generation == generation)）：recv 加 SO_RCVTIMEO，超时后
+//   比对 s_media_generation，不匹配即认定本会话已结束 → 退出并 close。
+//   不用 poll：本任务无需区分可读事件类型，超时轮询足够且改动最小。
+namespace {
+struct ImageDrainArg {
+    int sock;
+    uint32_t generation;
+};
+}  // namespace
+
 void image_drain_task(void *arg)
 {
-    int sock = static_cast<int>(reinterpret_cast<intptr_t>(arg));
+    ImageDrainArg *ia = static_cast<ImageDrainArg *>(arg);
+    const int sock = ia->sock;
+    const uint32_t generation = ia->generation;
+    heap_caps_free(ia);
+
     uint8_t *buf = static_cast<uint8_t *>(
         heap_caps_malloc(4096, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    if (!buf) { close(sock); vTaskDeleteWithCaps(nullptr); return; }
-    while (true) {
-        int n = recv(sock, buf, 4096, 0);
-        if (n <= 0) break;
+    if (!buf) {
+        close(sock);
+        miplay_delete_current_task();
+        return;
     }
-    free(buf);
+
+    // 1 秒接收超时：既避免永久阻塞，又不影响正常封面数据的接收
+    // （封面数据到达是突发性的，1 秒内无数据即视为空闲）。
+    struct timeval rtv = {.tv_sec = 1, .tv_usec = 0};
+    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &rtv, sizeof(rtv));
+
+    while (s_media_generation == generation) {
+        int n = recv(sock, buf, 4096, 0);
+        if (n > 0) {
+            continue;  // 收到封面数据，继续丢
+        }
+        if (n == 0) {
+            break;  // 对端正常关闭
+        }
+        // n < 0：区分超时与真错误。超时（EAGAIN/EWOULDBLOCK）回到循环
+        // 顶部复查 generation；真错误（ECONNRESET 等）退出。
+        if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            continue;
+        }
+        break;
+    }
+
+    heap_caps_free(buf);
     close(sock);
-    vTaskDeleteWithCaps(nullptr);
+    ESP_LOGI(kTag, "[img_drain] exit gen=%lu (socket released)",
+             (unsigned long)generation);
+    miplay_delete_current_task();
 }
 
 // ── RTSP 客户端 ──
@@ -1101,6 +1165,22 @@ void miplay_rtsp_run(const char *host, int port, int client_sock,
             if (image_sock < 0 && rtsp_port > 0) {
                 image_sock = socket(AF_INET, SOCK_STREAM, IPPROTO_IP);
                 multi_sock = socket(AF_INET, SOCK_STREAM, IPPROTO_IP);
+                // ★ 诊断（2026-09-17）：此前失败分支【无任何日志】，导致
+                //   "Data sockets: image=.. multi=.." 那行没出现时无法区分
+                //   「socket() 失败」与「connect() 失败」。
+                //   实测 12 次投屏全部 media_sock==rtsp_sock 且 errno=109(ENOTCONN)，
+                //   怀疑 socket() 因内部 RAM 耗尽返回 -1，故在此暴露真实原因。
+                //   注意 image_sock/multi_sock 失败时停在 -1，下一轮 GET_PARAMETER
+                //   会重试，故这里只打日志不改变控制流。
+                if (image_sock < 0 || multi_sock < 0) {
+                    ESP_LOGW(kTag,
+                             "[RTSP] data socket() failed: image=%d multi=%d "
+                             "errno=%d internal_free=%u internal_largest=%u",
+                             image_sock, multi_sock, errno,
+                             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                             (unsigned)heap_caps_get_largest_free_block(
+                                 MALLOC_CAP_INTERNAL));
+                }
                 if (image_sock >= 0 && multi_sock >= 0) {
                     struct timeval ctv = {.tv_sec = 3};
                     setsockopt(image_sock, SOL_SOCKET, SO_SNDTIMEO,
@@ -1133,13 +1213,27 @@ void miplay_rtsp_run(const char *host, int port, int client_sock,
                                  "[RTSP] Data sockets: image=%u multi=%u",
                                  (unsigned)image_port,
                                  (unsigned)multi_port);
-                        miplay_create_task(image_drain_task, "img_drain",
-                                           12 * 1024,
-                                           reinterpret_cast<void *>(
-                                               static_cast<intptr_t>(
-                                                   image_sock)),
-                                           3, nullptr, 1);
-                        image_sock = -1;  // drain task 接管
+                        // ★ 传 generation 给 drain 任务（2026-09-17，修 socket 泄漏）：
+                        //   任务据此在会话换代后主动退出，避免永久阻塞在 recv()
+                        //   而泄漏 socket 与任务。参数结构用 PSRAM 分配，失败则
+                        //   退化为"直接关闭 image_sock"（放弃丢包，不泄漏）。
+                        ImageDrainArg *ia = static_cast<ImageDrainArg *>(
+                            heap_caps_malloc(sizeof(ImageDrainArg),
+                                             MALLOC_CAP_SPIRAM |
+                                                 MALLOC_CAP_8BIT));
+                        if (ia) {
+                            ia->sock = image_sock;
+                            ia->generation = generation;
+                            if (miplay_create_task(image_drain_task, "img_drain",
+                                                   12 * 1024, ia, 3,
+                                                   nullptr, 1) != pdPASS) {
+                                heap_caps_free(ia);
+                                close(image_sock);
+                            }
+                        } else {
+                            close(image_sock);
+                        }
+                        image_sock = -1;  // 所有权已移交（任务或就地释放）
                     } else {
                         ESP_LOGW(kTag,
                                  "[RTSP] data socket connect failed "
@@ -1251,19 +1345,21 @@ void miplay_rtsp_run(const char *host, int port, int client_sock,
         TickType_t last_keepalive_log = loop_start;
 
         while (s_media_generation == generation) {
-            // select 100ms 超时，兼顾 RTP 实时性和 keepalive 响应。
-            fd_set rfds;
-            FD_ZERO(&rfds);
-            FD_SET(media_sock, &rfds);
-            int max_fd = media_sock;
+            // poll 100ms 超时，兼顾 RTP 实时性和 keepalive 响应。
+            // 用 poll() 替代 select() 避免 lwIP 栈上 scb 竞态崩溃。
+            struct pollfd pfds[2] = {};
+            int nfds = 0;
+            pfds[0].fd = media_sock;
+            pfds[0].events = POLLIN;
+            nfds = 1;
             if (multi_sock >= 0) {
-                FD_SET(rtsp_sock, &rfds);
-                if (rtsp_sock > max_fd) max_fd = rtsp_sock;
+                pfds[1].fd = rtsp_sock;
+                pfds[1].events = POLLIN;
+                nfds = 2;
             }
-            struct timeval sel_tv = {.tv_sec = 0, .tv_usec = 100000};
-            int sr = select(max_fd + 1, &rfds, nullptr, nullptr, &sel_tv);
+            int sr = poll(pfds, nfds, 100);
             if (sr < 0) {
-                ESP_LOGW(kTag, "[PLAY] select err: %d", errno);
+                ESP_LOGW(kTag, "[PLAY] poll err: %d", errno);
                 break;
             }
             if (sr == 0) {
@@ -1272,7 +1368,7 @@ void miplay_rtsp_run(const char *host, int port, int client_sock,
             }
 
             // RTSP socket 有数据 → 处理 keepalive/TEARDOWN。
-            if (multi_sock >= 0 && FD_ISSET(rtsp_sock, &rfds)) {
+            if (multi_sock >= 0 && nfds >= 2 && (pfds[1].revents & POLLIN)) {
                 uint8_t ka_first;
                 int ka_pn = recv(rtsp_sock, &ka_first, 1, MSG_PEEK);
                 if (ka_pn <= 0) {
@@ -1798,6 +1894,21 @@ void miplay_media_stop()
     rtsp_read_msg_reset();
     ESP_LOGI(kTag, "[MEDIA] Stopped (gen -> %lu)",
              (unsigned long)s_media_generation);
+
+    // 等待 RTSP 任务真正退出，避免 disconnect_cleanup 关 socket 时任务仍在用。
+    // 这是 lwip err_tcp use-after-free 崩溃的根因修复。
+    for (int i = 0; i < 200 && s_rtsp_task_handle; i++) {
+        eTaskState st = eTaskGetState(s_rtsp_task_handle);
+        if (st == eDeleted || st == eInvalid) {
+            s_rtsp_task_handle = nullptr;
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    if (s_rtsp_task_handle) {
+        ESP_LOGW(kTag, "[MEDIA] RTSP task did not exit in time");
+        s_rtsp_task_handle = nullptr;
+    }
 }
 
 }  // extern "C"

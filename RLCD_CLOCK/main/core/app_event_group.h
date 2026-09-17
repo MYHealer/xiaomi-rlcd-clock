@@ -40,6 +40,7 @@ inline constexpr EventBits_t kNtpSyncCompletedBit = 1U << 17;
 // It lets a pending Wi-Fi connection wait release high-power ownership without
 // borrowing or consuming the shared network-runtime change edge.
 inline constexpr EventBits_t kXiaozhiPageStateChangedBit = 1U << 18;
+inline constexpr EventBits_t kVisibleXiaomiNotesSyncBit = 1U << 19;
 
 bool app_event_group_ready();
 

@@ -34,6 +34,14 @@ class DisplayPort {
     spi_host_device_t   spihost_;
     uint8_t            *DispBuffer = NULL;
     int                 DisplayLen = 0;
+    // ★ 局部刷新的 DMA 对齐中转缓冲（2026-09-16）。
+    //   RLCD_DisplayXRange 的起点 DispBuffer + start_pair*rows_per_pair 无法
+    //   保证 DMA 对齐（rows_per_pair 常为奇数），而未对齐会让 SPI 驱动对
+    //   每一块 chunk 都额外 aligned_alloc 一块内部 DMA 内存 + memcpy；
+    //   在 WiFi/TLS 碎片化时直接 NO_MEM（实测屏幕只刷出前 82%）。
+    //   做法：把待刷区间先 memcpy 到这块对齐缓冲，再从它分块发送。
+    //   与 DispBuffer 同尺寸（≤15KB），也用对齐分配。
+    uint8_t            *XRangeBuffer = NULL;
     bool                spi_bus_initialized_ = false;
     bool                reset_gpio_configured_ = false;
     bool                ready_ = false;

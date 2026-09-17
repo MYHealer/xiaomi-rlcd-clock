@@ -500,8 +500,16 @@ void disconnect_cleanup(miplay_session_t *session)
     }
     const int client_sock = session->sock;
     set_connected(false);
-    // 递增 media generation，让 RTSP/media 任务自退出。
+    // 先 shutdown 阻止新的 recv/send，让 RTSP 任务感知到断连
+    shutdown(client_sock, SHUT_RDWR);
+    // 递增 media generation，等 RTSP 任务真正退出后再关 socket
     miplay_media_stop();
+    // 等 tcpip_thread 排空该 socket 的待处理回调，减少 close 后 use-after-free
+    vTaskDelay(pdMS_TO_TICKS(100));
+    // SO_LINGER(l_linger=0)：close() 时直接发 RST，
+    // 减少 lwIP tcpip_thread 回调在 socket 释放后仍触发的窗口。
+    struct linger lg = {1, 0};
+    setsockopt(client_sock, SOL_SOCKET, SO_LINGER, &lg, sizeof(lg));
     miplay_session_lock(1000);
     close(client_sock);
     // 会话级敏感材料必须清零：跨会话残留会让新连接用旧密钥解密，
@@ -608,17 +616,15 @@ void client_loop(miplay_session_t *session)
              static_cast<unsigned long>(peer_ip), peer_port, challenge);
 
     while (s_control_running) {
-        fd_set rfds;
-        FD_ZERO(&rfds);
-        FD_SET(client_sock, &rfds);
-        struct timeval sel_tv = {};
-        sel_tv.tv_usec = 500000;  // 500ms，便于快速响应停止
-        const int sr = select(client_sock + 1, &rfds, nullptr, nullptr, &sel_tv);
-        if (sr < 0) {
-            ESP_LOGW(kTag, "select error: %d", errno);
+        struct pollfd pfd = {};
+        pfd.fd = client_sock;
+        pfd.events = POLLIN;
+        const int pr = poll(&pfd, 1, 500);  // 500ms timeout
+        if (pr < 0) {
+            ESP_LOGW(kTag, "poll error: %d", errno);
             break;
         }
-        if (sr == 0 || !FD_ISSET(client_sock, &rfds)) {
+        if (pr == 0 || !(pfd.revents & POLLIN)) {
             continue;
         }
 

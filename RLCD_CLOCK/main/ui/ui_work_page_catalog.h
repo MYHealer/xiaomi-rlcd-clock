@@ -36,5 +36,11 @@ bool work_page_order_swapped_copy_preserving_home(int first_index,
                                                   size_t order_size);
 void ensure_active_work_page_enabled();
 void force_enable_work_page_runtime(int page);
+void force_disable_work_page_runtime(int page);
 void reset_work_page_order();
 void normalize_work_page_order();
+
+// 页面开关映射：toggle 列表排除 MiPlayPlayer（投屏连接时自动启用，无需用户开关）。
+inline constexpr int kToggleItemCount = kWorkPageCount - 1; // 排除 MiPlayPlayer
+int toggle_index_to_page_id(int index);
+int page_id_to_toggle_index(int page);

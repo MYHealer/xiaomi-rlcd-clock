@@ -2,7 +2,7 @@
 #pragma once
 
 inline constexpr int kSettingsPrimaryCount = 4;
-inline constexpr int kSettingsSecondaryMaxCount = 8;
+inline constexpr int kSettingsSecondaryMaxCount = 12;
 inline constexpr int kSettingsLabelCount =
     kSettingsPrimaryCount + kSettingsSecondaryMaxCount;
 
@@ -32,10 +32,11 @@ inline constexpr int kDisplaySettingsGridItemCount =
 
 inline constexpr int kSystemSettingsOfflineItem = 0;
 inline constexpr int kSystemSettingsNetworkDiagItem = 1;
-inline constexpr int kSystemSettingsFactoryResetItem = 2;
-inline constexpr int kSystemSettingsInfoItem = 3;
-inline constexpr int kSystemSettingsOtaItem = 4;
-inline constexpr int kSystemSettingsGridItemCount = 4;
+inline constexpr int kSystemSettingsXiaomiLoginItem = 2;
+inline constexpr int kSystemSettingsFactoryResetItem = 3;
+inline constexpr int kSystemSettingsInfoItem = 4;
+inline constexpr int kSystemSettingsOtaItem = 5;
+inline constexpr int kSystemSettingsGridItemCount = 5;
 inline constexpr int kSystemSettingsSecondaryCount =
     kSystemSettingsOtaItem + 1;
 
@@ -66,3 +67,5 @@ static_assert(kDisplaySettingsGridItemCount == kDisplaySettingsSecondaryCount,
               "all display settings items use the compact grid");
 static_assert(kSystemSettingsGridItemCount < kSystemSettingsSecondaryCount,
               "system grid items must leave the OTA item in its long row");
+static_assert(kSettingsSecondaryMaxCount >= kSystemSettingsSecondaryCount,
+              "secondary max count must accommodate system settings items");

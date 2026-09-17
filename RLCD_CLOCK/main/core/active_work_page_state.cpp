@@ -5,8 +5,16 @@
 
 #include <atomic>
 
+// 选中项请求：1=向下移动，2=向上移动，-1=确认/OK，-2=关闭详情
+constexpr int kSelectionMoveDown = 1;
+constexpr int kSelectionMoveUp = 2;
+constexpr int kSelectionConfirm = -1;
+constexpr int kSelectionCloseDetail = -2;
+
 namespace {
 std::atomic<int> s_active_work_page{0};
+std::atomic<int> s_scroll_request{0};
+std::atomic<int> s_selection_request{0};
 }
 
 int active_work_page_load()
@@ -20,4 +28,24 @@ void active_work_page_store(int page)
         return;
     }
     s_active_work_page.store(page, std::memory_order_release);
+}
+
+int work_page_scroll_request_consume()
+{
+    return s_scroll_request.exchange(0, std::memory_order_acq_rel);
+}
+
+void work_page_scroll_request_store(int direction)
+{
+    s_scroll_request.store(direction, std::memory_order_release);
+}
+
+int work_page_selection_request_consume()
+{
+    return s_selection_request.exchange(0, std::memory_order_acq_rel);
+}
+
+void work_page_selection_request_store(int value)
+{
+    s_selection_request.store(value, std::memory_order_release);
 }

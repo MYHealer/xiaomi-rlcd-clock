@@ -28,6 +28,10 @@
 #include "ui_settings_navigation.h"
 #include "ui_settings_navigation_state_internal.h"
 #include "ui_text_format.h"
+#include "xiaomi_note_state.h"
+#include "xiaomi_login_portal.h"
+#include "ui_xiaomi_login_qr.h"
+#include "ui_work_page_catalog.h"
 #include "ui_work_page_catalog.h"
 #include "work_page_ids.h"
 #include "xiaozhi_auto_return_state.h"
@@ -296,7 +300,7 @@ void handle_display_settings_action(
     SettingsNavigationSnapshot navigation)
 {
     if (navigation.page_toggle_mode) {
-        int page = selected;
+        int page = toggle_index_to_page_id(selected);
         if (!is_valid_work_page_id(page)) {
             set_settings_feedback(kSettingsSaveFailedFeedback,
                                   kSettingsFeedbackDefaultMs);
@@ -431,6 +435,10 @@ void handle_system_settings_action(
         }
         settings_confirmation_clear(SettingsConfirmation::kOfflineDisable);
         set_settings_feedback(kOfflineSetupInstructionFeedback, kSettingsFeedbackInstructionMs);
+    } else if (selected == kSystemSettingsXiaomiLoginItem) {
+        // 切换到 QR 码登录页面
+        ESP_LOGI("settings", "XiaomiLoginItem clicked, calling xiaomi_login_qr_show");
+        xiaomi_login_qr_show();
     } else if (selected == kSystemSettingsNetworkDiagItem) {
         if (offline_mode_enabled_load()) {
             set_settings_feedback(kSettingsOfflineEnabledFeedback, kSettingsFeedbackDefaultMs);

@@ -22,11 +22,7 @@
 #include "chime_runtime_state_internal.h"
 #include "device_settings_persistence.h"
 #include "alarm_services.h"
-#include "audio_services.h"
 #include "battery_runtime_state.h"
-#include "chime_runtime_state.h"
-#include "chime_runtime_state_internal.h"
-#include "device_settings_persistence.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -44,6 +40,7 @@
 #include "ui_task_notify.h"
 #include "ui_work_page_catalog.h"
 #include "wifi_portal_state.h"
+#include "work_page_ids.h"
 
 namespace {
 
@@ -268,6 +265,15 @@ void on_key(airkan_t *handle, const airkan_event_t *ev, void *ctx)
     // keyCode 4 返回：设置页内逐级返回（等效设备 KEY 长按），
     // 非设置页无动作。SDK 未映射 BACK，同样走 RAW 透传。
     if (ev->key_code == 4 /* Android KEYCODE_BACK */) {
+        // 笔记/待办页：关闭详情浮层
+        {
+            const int back_page = active_work_page_load();
+            if (back_page == kWorkPageXiaomiNotes || back_page == kWorkPageTodo) {
+                work_page_selection_request_store(-2);  // -2 = close detail
+                notify_ui_task();
+                return;
+            }
+        }
         if (settings_page_requested()) {
             settings_activity_record(xTaskGetTickCount());
             handle_settings_key_long();
@@ -300,8 +306,16 @@ void on_key(airkan_t *handle, const airkan_event_t *ev, void *ctx)
         break;
     }
     case AIRKAN_ACT_PLAYPAUSE:  // keyCode 23/66：OK = 确认键
-        // 与设备 BOOT 短按同语义：设置页内触发确认/激活
-        // （record_action 推进序号，UI 任务轮询到后调 handle_settings_action）。
+        // 笔记/待办页：OK 打开或关闭详情浮层
+        {
+            const int ok_page = active_work_page_load();
+            if (ok_page == kWorkPageXiaomiNotes || ok_page == kWorkPageTodo) {
+                work_page_selection_request_store(-1);  // -1 = confirm
+                notify_ui_task();
+                return;
+            }
+        }
+        // 其他页：与设备 BOOT 短按同语义
         settings_activity_record_action(xTaskGetTickCount());
         notify_ui_task();
         return;
@@ -311,13 +325,21 @@ void on_key(airkan_t *handle, const airkan_event_t *ev, void *ctx)
     case AIRKAN_ACT_VOL_DOWN:  // keyCode 25：音量 -
         step_remote_volume(-1);
         return;
-    case AIRKAN_ACT_NEXT:
-    case AIRKAN_ACT_PREV:
-    case AIRKAN_ACT_POWER:
-        // 非设置页时上下键暂无绑定，电源不接管待机。
+    case AIRKAN_ACT_NEXT:   // keyCode 19：上
+    case AIRKAN_ACT_PREV: { // keyCode 20：下
+        // 笔记/待办页：上下键移动选中项（非翻页）。
+        const int page = active_work_page_load();
+        if (page == kWorkPageXiaomiNotes || page == kWorkPageTodo) {
+            work_page_selection_request_store(
+                ev->action == AIRKAN_ACT_PREV ? 1 : 2);  // 1=down, 2=up
+            notify_ui_task();
+            return;
+        }
         ESP_LOGI(kTag, "key action=%d not mapped outside settings",
                  (int)ev->action);
         return;
+    }
+    case AIRKAN_ACT_POWER:
     default:
         ESP_LOGI(kTag, "unhandled key code=%d action=%d", ev->key_code,
                  (int)ev->action);

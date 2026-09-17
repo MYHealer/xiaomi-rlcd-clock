@@ -25,7 +25,11 @@ static const char *TAG = "LYRIC";
 /* ── 静态数据 ── */
 static lyric_data_t     s_lyric_data;
 static SemaphoreHandle_t s_mutex;
-static TaskHandle_t      s_fetch_task;
+
+/* ── 长驻 worker 参数 ── */
+static char          s_pending_title[128];
+static char          s_pending_artist[64];
+static unsigned long s_pending_song_id;
 
 /* ── klyric 逐字时间戳（扁平数组，共 ~2.5KB）── */
 #define KLYRIC_MAX_WORDS   256
@@ -37,15 +41,30 @@ static int  s_klyric_line_time[LYRIC_MAX_LINES];  /* 每行的起始时间（ms�
 static int  s_klyric_line_count;                 /* 有 klyric 数据的行数 */
 static int  s_lrc_to_klyric[LYRIC_MAX_LINES];   /* LRC行 → klyric行 映射，-1=无 */
 
-/* 任务栈静态缓冲区（PSRAM），避免内部 RAM 分配失败
+/* 任务栈静态缓冲区：
  * 24KB：HTTPS/TLS 握手调用链极深（esp-tls → mbedtls → esp_http_client），
- * 8KB 实测栈溢出污染相邻 PSRAM 堆头 —— coredump 证实 tiT 在
+ * 8KB 实测栈溢出污染相邻堆头 —— coredump 证实 tiT 在
  * lwip_netconn_do_dns_found 写野指针（dns_api_msg 活在调用者栈上，
- * msg->err 被溢出数据覆盖）。参考项目用 48KB，此处取保守 24KB。 */
+ * msg->err 被溢出数据覆盖）。参考项目用 48KB，此处取保守 24KB。
+ *
+ * ★★ 2026-09-17 一度改成"内部 DRAM BSS + 16KB + 惰性创建"，**已全部回退**。
+ *   当时的假设：TLS 握手读 flash（crt_bundle 证书在 flash 分区）会关闭
+ *   PSRAM cache，故栈若在 PSRAM 会在握手瞬间不可访问。
+ *   **该假设被实测否证** —— verify_round2.log 显示 PSRAM 栈版本下歌词全链路成功：
+ *       Fetch worker created → HTTP status=200 → Parsed 45 lyric lines
+ *       → Pushed 45 lyric lines to miplay
+ *   TLS 握手期间的 flash 访问不会让 PSRAM 上的任务栈失效。
+ *
+ *   改成内部 DRAM 的代价（实测）：16KB 静态 BSS 在启动早期占定，
+ *   把 largest_free_block 从 26624 压到 6400~11264，导致
+ *   todo_writer(12KB) / note_selftest(16KB) / note_cmd(12KB) 三个开机
+ *   预热任务创建失败 ret=-1（改前它们是成功的）。属于把能用的东西改坏。
+ *   ⚠ 不要再基于"PSRAM 栈会被 flash 操作打断"这一假设改动本文件。
+ */
 #define LYRIC_TASK_STACK_SIZE  24576
-static StackType_t *s_task_stack;
+static StackType_t *s_task_stack;   /* PSRAM，惰性分配（见 lyrics_init） */
 static StaticTask_t s_task_tcb;
-static TaskHandle_t s_dead_task;   /* 上一轮已退出待回收的 task，判 eDeleted 用 */
+static TaskHandle_t s_worker_task;  /* 长驻 worker 句柄，只创建一次 */
 
 /* ── klyric 解析前向声明 ── */
 static void parse_klyric(const char *klyric_text);
@@ -1210,46 +1229,51 @@ static char *fetch_lrc_multisource(const char *title, const char *artist,
     return fetch_lrc_kuwo(title, artist);
 }
 
-/* ── 后台获取任务 ── */
-static void fetch_task(void *arg)
+/* ── 实际获取逻辑（在 worker 上下文中执行）── */
+static void do_fetch(const char *title, const char *artist, unsigned long known_id)
 {
     lyric_data_t *data = &s_lyric_data;
-    char title[64], artist[64];
-    unsigned long known_id;
 
-    xSemaphoreTake(s_mutex, portMAX_DELAY);
-    snprintf(title, sizeof(title), "%s", data->song_name);
-    snprintf(artist, sizeof(artist), "%s", data->artist);
-    known_id = data->known_song_id;
-    xSemaphoreGive(s_mutex);
-
-    unsigned long song_id = known_id;
-
-    if (song_id > 0) {
-        ESP_LOGI(TAG, "Using known songId=%lu for: %s - %s", song_id, title, artist);
+    if (known_id > 0) {
+        ESP_LOGI(TAG, "Using known songId=%lu for: %s - %s", known_id, title, artist);
     } else {
         ESP_LOGI(TAG, "Searching lyrics: %s - %s", title, artist);
     }
 
-    /* 步骤1-2：三源回退获取可用 LRC（网易云→QQ→酷我） */
+    /* 三源回退获取可用 LRC（网易云→QQ→酷我） */
     char *lrc = fetch_lrc_multisource(title, artist, known_id);
     if (!lrc) {
         ESP_LOGW(TAG, "No lyrics available from any source");
-        goto done;
+        return;
     }
 
-    /* 步骤3：解析 LRC（含伪逐字生成 + 行映射） */
+    /* 解析 LRC（含伪逐字生成 + 行映射） */
     xSemaphoreTake(s_mutex, portMAX_DELAY);
     apply_lrc(lrc, data);
     xSemaphoreGive(s_mutex);
 
     free(lrc);
+}
 
-done:
-    /* 保存句柄供下一轮判活（s_fetch_task 置 NULL 是允许新请求的信号） */
-    s_dead_task = s_fetch_task;
-    s_fetch_task = NULL;
-    vTaskDelete(NULL);
+/* ── 长驻 worker：创建一次，用通知唤醒 ── */
+static void fetch_worker(void *arg)
+{
+    for (;;) {
+        /* 阻塞等待通知（切歌时 lyrics_fetch_async 发 xTaskNotifyGive） */
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+
+        /* 从静态缓冲区拷贝参数（持锁读） */
+        char title[128], artist[64];
+        unsigned long known_id;
+
+        xSemaphoreTake(s_mutex, portMAX_DELAY);
+        snprintf(title, sizeof(title), "%s", s_pending_title);
+        snprintf(artist, sizeof(artist), "%s", s_pending_artist);
+        known_id = s_pending_song_id;
+        xSemaphoreGive(s_mutex);
+
+        do_fetch(title, artist, known_id);
+    }
 }
 
 /* ── 公共 API ── */
@@ -1261,6 +1285,30 @@ esp_err_t lyrics_init(void)
     if (!s_mutex) return ESP_FAIL;
     memset(&s_lyric_data, 0, sizeof(s_lyric_data));
     ESP_LOGI(TAG, "Lyrics component initialized");
+
+    /* 创建长驻 worker（只创建一次，避免 TCB 重用崩溃）。
+     * 栈从 PSRAM 惰性分配：24KB 连续块在内部 RAM 常拿不到，PSRAM 充裕。 */
+    if (s_task_stack == NULL) {
+        s_task_stack = (StackType_t *)heap_caps_malloc(
+            LYRIC_TASK_STACK_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (s_task_stack == NULL) {
+            ESP_LOGE(TAG, "Failed to allocate task stack (%u bytes) from PSRAM",
+                     (unsigned)LYRIC_TASK_STACK_SIZE);
+            return ESP_FAIL;
+        }
+    }
+    s_worker_task = xTaskCreateStaticPinnedToCore(
+        fetch_worker, "lyric_fetch", LYRIC_TASK_STACK_SIZE,
+        NULL, 3, s_task_stack, &s_task_tcb, 1);
+    /* 必须检查返回值：失败时所有通知会永久丢失，症状是"没歌词且无任何错误日志"。 */
+    if (s_worker_task == NULL) {
+        ESP_LOGE(TAG, "Fetch worker creation failed (stack=%u bytes)",
+                 (unsigned)LYRIC_TASK_STACK_SIZE);
+        return ESP_FAIL;
+    }
+    ESP_LOGI(TAG, "Fetch worker created (static PSRAM, core 1, stack=%u bytes)",
+             (unsigned)LYRIC_TASK_STACK_SIZE);
+
     return ESP_OK;
 }
 
@@ -1285,41 +1333,20 @@ void lyrics_fetch_async(const char *title, const char *artist, unsigned long son
     strncpy(s_lyric_data.song_name, title, sizeof(s_lyric_data.song_name) - 1);
     strncpy(s_lyric_data.artist, artist, sizeof(s_lyric_data.artist) - 1);
     s_lyric_data.known_song_id = song_id;
+
+    /* 拷贝参数到静态缓冲区供 worker 读取 */
+    snprintf(s_pending_title, sizeof(s_pending_title), "%s", title);
+    snprintf(s_pending_artist, sizeof(s_pending_artist), "%s", artist);
+    s_pending_song_id = song_id;
+
     xSemaphoreGive(s_mutex);
 
-    /* 如果已有任务在跑，不重复创建 */
-    if (s_fetch_task) {
-        ESP_LOGW(TAG, "Fetch already in progress");
-        return;
+    if (s_worker_task) {
+        xTaskNotifyGive(s_worker_task);
+        ESP_LOGI(TAG, "Fetch worker notified");
+    } else {
+        ESP_LOGE(TAG, "Worker not initialized, call lyrics_init first");
     }
-
-    /* 从 PSRAM 分配任务栈，避免内部 RAM 不足 */
-    if (!s_task_stack) {
-        s_task_stack = (StackType_t *)heap_caps_malloc(LYRIC_TASK_STACK_SIZE,
-                                                       MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        if (!s_task_stack) {
-            ESP_LOGE(TAG, "Failed to allocate task stack from PSRAM");
-            return;
-        }
-        ESP_LOGI(TAG, "Task stack allocated from PSRAM: %u bytes", (unsigned)LYRIC_TASK_STACK_SIZE);
-    }
-
-    /* 关键：等待旧 fetch task 真正被回收后再复用静态栈/TCB。
-     * vTaskDelete(NULL) 是异步的——task 要等 idle task 跑回收后才变 eDeleted。
-     * 若立即重建，新 task 与旧 task 残骸共用同一块栈 → 栈内容被踩 →
-     * 堆元数据损坏 → tlsf assert 随机崩溃（实测切歌后第二次投歌触发）。
-     * 判据同 miplay.c:3522：eTaskGetState(old) == eDeleted。 */
-    if (s_dead_task) {
-        for (int wt = 0; wt < 200 && eTaskGetState(s_dead_task) != eDeleted; wt++) {
-            vTaskDelay(pdMS_TO_TICKS(10));
-        }
-        s_dead_task = NULL;
-    }
-
-    s_fetch_task = xTaskCreateStaticPinnedToCore(
-        fetch_task, "lyric_fetch", LYRIC_TASK_STACK_SIZE,
-        NULL, 3, s_task_stack, &s_task_tcb, 1);
-    ESP_LOGI(TAG, "Fetch task created (static, core 1)");
 }
 
 int lyrics_get_current_line(int position_ms)
@@ -1540,7 +1567,6 @@ void lyrics_clear(void)
     s_klyric_count = 0;
     s_klyric_line_count = 0;
     memset(s_lrc_to_klyric, -1, sizeof(s_lrc_to_klyric));
-    s_fetch_task = NULL;  /* 重置任务句柄，允许下次获取 */
     xSemaphoreGive(s_mutex);
     ESP_LOGI(TAG, "Lyrics cleared");
 }

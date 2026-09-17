@@ -97,6 +97,8 @@ idf_component_register(
         "network/weather_city_text.cpp"
         "network/weather_city_pending_state.cpp"
         "network/weather_city_mcp.cpp"
+        "network/espnow_sync.cpp"
+        "network/espnow_audio_sync.cpp"
         "network/network_form.cpp"
         "network/provisioning_form_fields.cpp"
         "network/manual_time_parser.cpp"
@@ -208,6 +210,20 @@ idf_component_register(
         "miplay/miplay_media_state.cpp"
         "miplay/lyric_bridge.cpp"
         "ui/ui_miplay_player.cpp"
+        "network/xiaomi_note_crypto.cpp"
+        "network/xiaomi_note_state.cpp"
+        "network/xiaomi_note_client.cpp"
+        "network/xiaomi_todo_xfer.cpp"
+        "network/xiaomi_note_selftest.cpp"
+        "network/tf_cardInit.cpp"
+        "network/note_persistence.cpp"
+        "network/xiaomi_passport.cpp"
+        "network/xiaomi_login_html.cpp"
+        "network/xiaomi_login_portal.cpp"
+        "network/xiaomi_login_qr.cpp"
+        "ui/ui_xiaomi_notes.cpp"
+        "ui/ui_todo_page.cpp"
+        "ui/ui_xiaomi_login_qr.cpp"
         "assets/boot_anim.c"
         "assets/qweather_icons_36.c"
         "assets/zh_font_16.c"
@@ -257,7 +273,9 @@ idf_component_register(
         esp_driver_gpio
         json
         mbedtls
-        tcp_transport)
+        tcp_transport
+        console
+        espressif__esp_audio_effects)
 
 string(TIMESTAMP WEATHER_CLOCK_BUILD_DATE "%Y-%m-%d")
 target_compile_definitions(${COMPONENT_LIB} PRIVATE WEATHER_CLOCK_BUILD_DATE="${WEATHER_CLOCK_BUILD_DATE}")

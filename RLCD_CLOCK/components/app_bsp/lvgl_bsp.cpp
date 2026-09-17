@@ -11,6 +11,20 @@
 #include <esp_attr.h>
 #include <assert.h>
 
+// ★ LVGL 对象池放 PSRAM（EXT_RAM_BSS_ATTR = 外部 RAM 的 .bss）。
+//
+// 接线在【项目根 CMakeLists.txt】末段，不是 LVGL 的 Kconfig：
+//     target_compile_definitions(${lvgl_lib} PRIVATE
+//         LV_MEM_SIZE=262144
+//         LV_MEM_POOL_INCLUDE="lvgl_memory_pool.h"
+//         LV_MEM_POOL_ALLOC=weather_clock_lvgl_pool)
+//
+// 为什么用 -D 而不是 Kconfig：LVGL 的 LV_MEM_SIZE_KILOBYTES 有 `range 2 128`
+// （上限 128KB），塞不下这块 256KB 池。而 lv_conf_internal.h 里是
+// `#ifndef LV_MEM_SIZE` 先判，所以命令行 -D 的 262144 优先于 CONFIG_ 值。
+//
+// ★ 尺寸必须与上面 LV_MEM_SIZE 严格相等（见下方 assert）：lv_mem_init() 以
+// LV_MEM_SIZE 为参数调 weather_clock_lvgl_pool()，不一致就会把越界内存当池用。
 alignas(8) static EXT_RAM_BSS_ATTR uint8_t s_lvgl_pool[256 * 1024];
 extern "C" void *weather_clock_lvgl_pool(size_t size) {
     assert(size == sizeof(s_lvgl_pool));

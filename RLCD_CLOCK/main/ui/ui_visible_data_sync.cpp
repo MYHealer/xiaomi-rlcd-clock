@@ -17,9 +17,76 @@
 #include "ui_visible_cache.h"
 #include "ui_work_page_catalog.h"
 #include "weather_state.h"
+#include "xiaomi_note_state.h"
 
+#include <atomic>
 #include <esp_log.h>
 #include <esp_timer.h>
+
+/* ── 当前活动页联网需求：UI 帧写、network_sync_task 读 ──
+ * 用 atomic<uint32_t> 承载紧凑位掩码（见 ui_visible_data_sync.h 的
+ * ActivePageNetworkNeed），杜绝跨任务读到半更新的结构体。
+ * 初值给「全放行」：启动早期 UI 还没跑第一帧时，不要让后台同步误以为
+ * 用户在看音乐页而永久停掉天气（那会让天气时钟一直空着）。 */
+static std::atomic<uint32_t> s_active_page_need{
+    kActivePageNeedWeather | kActivePageNeedSaying | kActivePageNeedNotes |
+    kActivePageNeedNtp};
+
+/* ── 投屏会话硬开关 ──
+ * 由投屏连接的边沿回调置位/清除（wifi_portal.cpp 的 set_connection_callback
+ * 与 stream ended 回调），【不依赖 UI 任务】。置位期间无条件停掉天气/一言/
+ * 笔记三类后台 HTTPS —— 投屏时内部 RAM 谷值仅数 KB，这三条 TLS 会抢 DMA
+ * 内存，直接导致 I2S 无声、AES 描述符失败、屏幕刷新不全。
+ *
+ * 为什么要这个而不只用上面的位掩码：位掩码靠 UI 每帧刷新，若 UI 任务被
+ * LVGL 阻塞或崩溃，掩码会停留在旧值而误判。投屏连接是明确的一次性边沿
+ * 事件，用它做硬闸门更可靠。两者取【与】：硬闸门关时一律不放行。 */
+static std::atomic<bool> s_casting_session{false};
+
+void publish_active_page_network_need(uint32_t need_mask)
+{
+    s_active_page_need.store(need_mask, std::memory_order_release);
+}
+
+uint32_t active_page_network_need_load(void)
+{
+    return s_active_page_need.load(std::memory_order_acquire);
+}
+
+void set_casting_session_active(bool active)
+{
+    const bool prev = s_casting_session.exchange(active, std::memory_order_acq_rel);
+    if (prev != active) {
+        ESP_LOGI("ui_sync",
+                 "casting session %s: background weather/saying/notes sync %s",
+                 active ? "start" : "end",
+                 active ? "suspended (free internal RAM for audio+display)"
+                        : "resumed");
+    }
+}
+
+bool casting_session_active(void)
+{
+    return s_casting_session.load(std::memory_order_acquire);
+}
+
+bool active_page_allows_weather_sync(void)
+{
+    if (casting_session_active()) return false;
+    return (active_page_network_need_load() & kActivePageNeedWeather) != 0;
+}
+
+bool active_page_allows_saying_sync(void)
+{
+    if (casting_session_active()) return false;
+    return (active_page_network_need_load() & kActivePageNeedSaying) != 0;
+}
+
+bool active_page_allows_notes_sync(void)
+{
+    if (casting_session_active()) return false;
+    return (active_page_network_need_load() & kActivePageNeedNotes) != 0;
+}
 
 namespace {
 constexpr size_t kWeatherCityTextSize = 48;
@@ -138,6 +205,8 @@ ActiveWorkPageState active_work_page_state_for_mode(int active_page,
     state.xiaozhi = normal_mode && active_page == kWorkPageXiaozhiAI;
     state.aggregate_clock = normal_mode && active_page == kWorkPageAggregateClock;
     state.miplay_player = normal_mode && active_page == kWorkPageMiPlayPlayer;
+    state.xiaomi_notes = normal_mode && active_page == kWorkPageXiaomiNotes;
+    state.todo = normal_mode && active_page == kWorkPageTodo;
     // Low-battery and setup overlays historically retain the weather clock as
     // their active base page; keep that distinction outside normal-page gates.
     state.weather_clock = active_page == kWorkPageWeatherClock;
@@ -147,6 +216,34 @@ ActiveWorkPageState active_work_page_state_for_mode(int active_page,
     state.uses_extended_weather_data =
         normal_mode && data_requirements.extended_weather;
     state.uses_daily_saying = normal_mode && data_requirements.daily_saying;
+
+    /* ── 发布「当前活动页」的联网需求掩码，供 network_sync_task 门控周期同步 ──
+     * 规则：只按【当前页】放行它真正需要的 HTTPS。
+     *   · 天气类数据（天气时钟/天气看板/聚合时钟/温湿历史）→ 允许天气同步
+     *   · 每日一言 → 允许一言同步
+     *   · 笔记/待办页 → 允许笔记同步
+     *   · 音乐播放页 → 全不放行（歌词走自己的歌词组件，不属这四类）
+     * 非正常模式（设置页/低电/门户）保留天气与一言，因为它们可能作为
+     * 叠加层的底图被绘制，关掉会出现空白页。 */
+    uint32_t need = kActivePageNeedNone;
+    if (normal_mode) {
+        if (state.uses_weather_data) {
+            need |= kActivePageNeedWeather;
+        }
+        if (state.uses_daily_saying) {
+            need |= kActivePageNeedSaying;
+        }
+        if (state.xiaomi_notes || state.todo) {
+            need |= kActivePageNeedNotes;
+        }
+        // 时钟页需要时间校正；NTP 很轻（单次 UDP），但仍在音乐模式放行，
+        // 否则歌词进度和时钟会失去时间基准。保持放行。
+        need |= kActivePageNeedNtp;
+    } else {
+        need = kActivePageNeedWeather | kActivePageNeedSaying |
+               kActivePageNeedNtp;
+    }
+    publish_active_page_network_need(need);
     return state;
 }
 
@@ -326,4 +423,13 @@ bool update_weather_clock_network_status(EventBits_t bits)
         kClockWeatherTempPlaceholder,
         kClockWeatherHumidityPlaceholder,
         kClockWeatherUnknownIconCode);
+}
+
+bool update_xiaomi_notes_network_status(EventBits_t bits)
+{
+    (void)bits;
+    // The xiaomi notes page triggers sync by setting kVisibleXiaomiNotesSyncBit
+    // directly when it needs data. The network task handles the actual fetch.
+    // This function is called after sync completes to update UI state.
+    return false;
 }

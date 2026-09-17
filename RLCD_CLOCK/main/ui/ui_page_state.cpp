@@ -4,6 +4,7 @@
 
 #include "active_work_page_state_internal.h"
 #include "app_display_config.h"
+#include "app_hardware.h"
 #include "app_metadata.h"
 #include "battery_runtime_state.h"
 #include "ui_clock.h"
@@ -18,6 +19,8 @@
 #include "ui_work_pages.h"
 #include "ui_xiaozhi.h"
 #include "ui_miplay_player.h"
+#include "ui_xiaomi_notes.h"
+#include "ui_todo_page.h"
 #include "weather_state.h"
 #include "wifi_portal_state.h"
 #include "work_page_ids.h"
@@ -81,6 +84,12 @@ lv_obj_t *build_work_page_root(int page)
     case kWorkPageMiPlayPlayer:
         build_miplay_player_page();
         break;
+    case kWorkPageXiaomiNotes:
+        build_xiaomi_notes_page();
+        break;
+    case kWorkPageTodo:
+        build_todo_page();
+        break;
     default:
         return work_page_root(kFallbackWorkPage);
     }
@@ -88,7 +97,7 @@ lv_obj_t *build_work_page_root(int page)
 }
 
 static_assert(kFallbackWorkPage == kWorkPageWeatherClock, "special-mode fallback page must remain weather clock");
-static_assert(kAuxPageRootCount == 3, "auxiliary roots are info, network diagnostics and settings");
+static_assert(kAuxPageRootCount == 4, "auxiliary roots are info, network diagnostics, settings and xiaomi login qr");
 static_assert(kPageRootW > 0 && kPageRootH > 0, "page root size must be positive");
 static_assert(kLowerPanelObjectCapacity > 0, "lower panel object storage must not be empty");
 } // namespace
@@ -184,7 +193,24 @@ void show_page(lv_obj_t *page)
         set_page_visible(root, page == root);
     }
     if (page) {
-        lv_obj_invalidate(page);
+        // ★★ 切页必须【清帧缓冲 + 推屏】，不能只 invalidate。
+        //
+        // 根因（2026-09-16 实测）：flush_callback 只对 LVGL 报告的脏区调用
+        //   RLCD_SetPixel，而 RLCD_Display() 推的是【整个 DispBuffer】。
+        //   切页时旧页面刚被 add_flag(HIDDEN)，LVGL 不会重绘它的原占区域 ——
+        //   那些坐标在 DispBuffer 里保留的仍是【上一个页面】的像素。
+        //   于是推屏后看到"上个页面的残留"。
+        //
+        // 已否证的思路：给 show_page 加 lv_obj_invalidate(lv_scr_act())。
+        //   实测 full 次数由 1 升到 9、残留依旧 —— 说明问题不在"刷得够不够"，
+        //   而在"帧缓冲里本来就有旧页面的像素"。别再往刷新范围方向调。
+        //
+        // 正解：先把帧缓冲清成背景色再推一次，保证基准干净；随后 LVGL 的
+        //   脏区增量落在干净底上。这与开机流程 main.cpp:375 的做法一致。
+        DisplayPort &display = app_display();
+        display.RLCD_ColorClear(ColorWhite);
+        display.RLCD_Display();
+        lv_obj_invalidate(lv_scr_act());
     }
 }
 

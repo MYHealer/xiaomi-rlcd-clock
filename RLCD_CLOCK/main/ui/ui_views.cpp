@@ -36,8 +36,10 @@
 #include "ui_settings_feedback.h"
 #include "ui_visible_cache.h"
 #include "ui_visible_data_sync.h"
+#include "ui_todo_page.h"
 #include "ui_work_page_catalog.h"
 #include "ui_work_page_update.h"
+#include "ui_xiaomi_notes.h"
 #include "weather_state.h"
 #include "wifi_radio_state.h"
 #include "xiaozhi_ai.h"
@@ -656,6 +658,34 @@ void ui_task(void *)
                 refresh_now |= update_active_work_page_invalid_time_labels(
                     active_page,
                     battery.low_battery_mode || setup_active_for_frame);
+            }
+
+            // 遥控器选中项请求：笔记/待办页光标移动 + OK/返回键。
+            {
+                const int sel_req = work_page_selection_request_consume();
+                if (sel_req != 0) {
+                    if (visible_work_page == kWorkPageXiaomiNotes) {
+                        if (sel_req < 0) {
+                            handle_notes_selection_request(sel_req);
+                        } else {
+                            if (notes_detail_is_open()) {
+                                scroll_notes_detail(sel_req == 1 ? +1 : -1);
+                            } else {
+                                move_notes_selection(sel_req == 1 ? +1 : -1);
+                            }
+                        }
+                        refresh_now = true;
+                    } else if (visible_work_page == kWorkPageTodo) {
+                        if (sel_req < 0) {
+                            handle_todo_selection_request(sel_req);
+                        } else {
+                            // sel_req 是 1=down / 2=up（遥控器编码），必须归一化为
+                            // ±1 再传；原样透传会把 2 当成"+2"，一次跳两条。
+                            move_todo_selection(sel_req == 1 ? +1 : -1);
+                        }
+                        refresh_now = true;
+                    }
+                }
             }
 
             if (status_due || battery_due || battery_blink_due || setup_due || mode_due) {

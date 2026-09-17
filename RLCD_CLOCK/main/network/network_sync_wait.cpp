@@ -17,6 +17,7 @@ constexpr EventBits_t kNetworkSyncWakeBits = kProvisioningSyncBit |
                                              kManualSayingSyncBit |
                                              kVisibleWeatherSyncBit |
                                              kVisibleSayingSyncBit |
+                                             kVisibleXiaomiNotesSyncBit |
                                              kNetworkDiagBit |
                                              kNetworkStateChangedBit |
                                              kSetupPortalStartBit;

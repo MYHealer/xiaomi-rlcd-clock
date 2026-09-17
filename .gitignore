@@ -1,5 +1,54 @@
+# ══════════════════════════════════════════════════════════════
+# 构建产物、依赖与非源码（与私有仓 xiaomi-rlcd-clock 保持一致布局）
+#
+# 私有仓 619c4ebc 的既定规则：只收 main/ components/ tests/ simulator/
+# tools/ + CMakeLists.txt + README.md + dependencies.lock + sdkconfig.defaults
+# + partitions.csv。依赖靠 dependencies.lock 声明、构建时下载，不入库。
+# ══════════════════════════════════════════════════════════════
 # ESP-IDF build output
 RLCD_CLOCK/build/
+build/
+
+# 组件管理器下载的依赖（由 dependencies.lock 声明，构建时获取）
+RLCD_CLOCK/managed_components/
+
+# ★ sdkconfig 含 WiFi SSID/密码、本地路径等，不入库。
+#   可复现的配置放 sdkconfig.defaults。
+RLCD_CLOCK/sdkconfig
+sdkconfig
+
+# 崩溃转储（含内存镜像，可能残留凭据）
+RLCD_CLOCK/coredump.bin
+
+*.pyc
+__pycache__/
 
 # 参考项目（本地参考，不推送到仓库）
 参考项目/
+
+# ══════════════════════════════════════════════════════════════
+# ★ 安全红线：凭据类资产一律不入库（2026-09-17 新增）
+#
+# 下面这些文件含【明文】小米账号凭据，且 `ssecurity` 是笔记 E2EE 的
+# 主密钥（长期有效，可解密全部笔记）—— 比单个 session token 严重得多。
+# 一旦进了 git 历史，即使后续删除也仍留在 commit 里可被翻出。
+#
+# 注意：靠 grep 扫明文是【不可靠】的 —— NVS 二进制备份里凭据按页打包，
+#   grep 命不中，但烧回设备照样能读出。凭据类资产必须按【文件来源】排除。
+# ══════════════════════════════════════════════════════════════
+
+# NVS 转储 / 备份（含 serviceToken + ssecurity + cuid 明文）
+RLCD_CLOCK/tools/nvsprobe/
+RLCD_CLOCK/tools/backup/
+
+# 抓包还原的请求样本（含 serviceToken + cUserId 明文）
+RLCD_CLOCK/_ref_*.txt
+RLCD_CLOCK/_phaseC.txt
+
+# 崩溃转储：含崩溃时刻内存镜像，可能残留凭据
+RLCD_CLOCK/coredump*.bin
+RLCD_CLOCK/crash_now.bin
+
+# 运行日志：可能含 token_len / cookie 片段
+RLCD_CLOCK/*.log
+

@@ -40,6 +40,14 @@ struct DisplayFlushRuntimeState {
     TickType_t last_diag_tick;
     int last_diag_page;
     uint32_t initialized_magic;
+    // ★ 只读探针（2026-09-16）：统计"一个刷新周期内 RLCD_SetPixel 实际写到的
+    //   坐标范围"。用于判定残影真因到底是"帧缓冲没被写满"还是"刷新范围不足"。
+    //   min/max 只反映包围盒，配合 written_cells 计数即可判断是否满屏。
+    int probe_min_x;
+    int probe_max_x;
+    int probe_min_y;
+    int probe_max_y;
+    uint32_t probe_written_cells;
 };
 
 constexpr uint32_t kDisplayFlushRuntimeInitializedMagic = 0x44535046U;
@@ -114,7 +122,7 @@ static_assert((kDisplayFullReasonTooManyRanges & kDisplayFullReasonCoveredWide) 
 static_assert(kRlcdBlackThreshold > 0, "RLCD black threshold must be nonzero");
 static_assert(kMaxFlushRanges > 0, "display flush range capacity must be positive");
 static_assert(kFlushRangeMergeGap >= 0, "display flush range merge gap must be non-negative");
-static_assert(sizeof(DisplayFlushRuntimeState) == 112,
+static_assert(sizeof(DisplayFlushRuntimeState) == 132,
               "display flush runtime state must remain compact");
 static_assert(bridged_flush_ranges_merge_once(),
               "bridging flush ranges must collapse into one covered interval");
@@ -163,6 +171,20 @@ void flush_callback(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *color
     if (touches_visible_area) {
         int area_width = area->x2 - area->x1 + 1;
         uint16_t *buffer = (uint16_t *)color_map;
+        // ★ 只读探针：记录本周期实际写到帧缓冲的坐标包围盒与像素数。
+        if (runtime.probe_written_cells == 0) {
+            runtime.probe_min_x = clipped_x1;
+            runtime.probe_max_x = clipped_x2;
+            runtime.probe_min_y = clipped_y1;
+            runtime.probe_max_y = clipped_y2;
+        } else {
+            if (clipped_x1 < runtime.probe_min_x) runtime.probe_min_x = clipped_x1;
+            if (clipped_x2 > runtime.probe_max_x) runtime.probe_max_x = clipped_x2;
+            if (clipped_y1 < runtime.probe_min_y) runtime.probe_min_y = clipped_y1;
+            if (clipped_y2 > runtime.probe_max_y) runtime.probe_max_y = clipped_y2;
+        }
+        runtime.probe_written_cells +=
+            (uint32_t)(clipped_x2 - clipped_x1 + 1) * (uint32_t)(clipped_y2 - clipped_y1 + 1);
         for (int y = clipped_y1; y <= clipped_y2; ++y) {
             uint16_t *row = buffer + (y - area->y1) * area_width + (clipped_x1 - area->x1);
             for (int x = clipped_x1; x <= clipped_x2; ++x) {
@@ -234,6 +256,17 @@ void flush_callback(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *color
                      (unsigned long)runtime.full_covered_wide,
                      (unsigned long)runtime.full_too_many_ranges);
         }
+        // ★ 只读探针输出：本周期 RLCD_SetPixel 写到的坐标包围盒 + 像素数。
+        //   满屏应为 400*300 = 120000。若明显小于它，说明有些坐标【从没被写进
+        //   帧缓冲】—— 那就是残影的真因（帧缓冲里留着上一轮/上一页的像素）。
+        if (diag.emit_log || diag.close_window) {
+            ESP_LOGI(TAG,
+                     "framebuf probe: x=[%d,%d] y=[%d,%d] cells=%lu (full=%d)",
+                     runtime.probe_min_x, runtime.probe_max_x,
+                     runtime.probe_min_y, runtime.probe_max_y,
+                     (unsigned long)runtime.probe_written_cells,
+                     kDisplayWidth * kDisplayHeight);
+        }
         if (diag.close_window) {
             runtime.partial_cycles = 0;
             runtime.partial_ranges = 0;
@@ -241,6 +274,7 @@ void flush_callback(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *color
             runtime.full_single_wide = 0;
             runtime.full_covered_wide = 0;
             runtime.full_too_many_ranges = 0;
+            runtime.probe_written_cells = 0;
             runtime.last_diag_tick = now_tick;
             runtime.last_diag_page = active_page;
         }

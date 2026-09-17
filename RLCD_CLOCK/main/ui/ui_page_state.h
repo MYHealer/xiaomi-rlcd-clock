@@ -9,6 +9,7 @@ enum class AuxiliaryPage {
     kSystemInfo,
     kNetworkDiagnostics,
     kSettings,
+    kXiaomiLoginQr,
     kCount,
 };
 

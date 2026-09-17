@@ -5,6 +5,7 @@
 #include "miplay_media_state.h"
 #include "lyric_bridge.h"
 
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 
@@ -51,9 +52,20 @@ void miplay_media_state_set(MiPlayMediaState state)
 {
     ensure_mutexes();
     if (xSemaphoreTake(s_media_mutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+        const bool was_playing = s_media_snapshot.playing;
         s_media_snapshot.state = state;
         s_media_snapshot.playing = (state == kMiPlayMediaPlaying);
         s_media_snapshot.paused = (state == kMiPlayMediaPaused);
+        // 暂停：冻结插值位置，清除锚点
+        if (state == kMiPlayMediaPaused && s_media_snapshot.anchor_us > 0) {
+            s_media_snapshot.accum_ms = s_media_snapshot.position_ms;
+            s_media_snapshot.anchor_us = 0;
+        }
+        // 恢复播放：重建锚点
+        if (state == kMiPlayMediaPlaying && !was_playing) {
+            s_media_snapshot.accum_ms = s_media_snapshot.position_ms;
+            s_media_snapshot.anchor_us = esp_timer_get_time();
+        }
         xSemaphoreGive(s_media_mutex);
     }
 }
@@ -91,6 +103,10 @@ void miplay_media_position_update(int64_t position_ms)
     ensure_mutexes();
     if (xSemaphoreTake(s_media_mutex, pdMS_TO_TICKS(10)) == pdTRUE) {
         s_media_snapshot.position_ms = position_ms;
+        s_media_snapshot.accum_ms = static_cast<int32_t>(position_ms);
+        if (s_media_snapshot.playing && !s_media_snapshot.paused) {
+            s_media_snapshot.anchor_us = esp_timer_get_time();
+        }
         xSemaphoreGive(s_media_mutex);
     }
 }
@@ -103,6 +119,22 @@ void miplay_media_clear()
         xSemaphoreGive(s_media_mutex);
     }
     lyric_bridge_clear();
+}
+
+int64_t miplay_media_position_interpolated()
+{
+    ensure_mutexes();
+    if (xSemaphoreTake(s_media_mutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+        int64_t pos = s_media_snapshot.accum_ms;
+        if (s_media_snapshot.playing &&
+            !s_media_snapshot.paused &&
+            s_media_snapshot.anchor_us > 0) {
+            pos += (esp_timer_get_time() - s_media_snapshot.anchor_us) / 1000LL;
+        }
+        xSemaphoreGive(s_media_mutex);
+        return pos;
+    }
+    return 0;
 }
 
 MiPlayLyricSnapshot miplay_lyric_snapshot_load()
@@ -182,6 +214,11 @@ void miplay_media_toggle_pause()
     ensure_mutexes();
     if (xSemaphoreTake(s_media_mutex, pdMS_TO_TICKS(10)) == pdTRUE) {
         if (s_media_snapshot.state == kMiPlayMediaPlaying) {
+            // 冻结插值位置
+            if (s_media_snapshot.anchor_us > 0) {
+                s_media_snapshot.accum_ms = s_media_snapshot.position_ms;
+                s_media_snapshot.anchor_us = 0;
+            }
             s_media_snapshot.state = kMiPlayMediaPaused;
             s_media_snapshot.paused = true;
             s_media_snapshot.playing = false;
@@ -189,6 +226,24 @@ void miplay_media_toggle_pause()
             s_media_snapshot.state = kMiPlayMediaPlaying;
             s_media_snapshot.paused = false;
             s_media_snapshot.playing = true;
+            // 恢复插值
+            s_media_snapshot.accum_ms = s_media_snapshot.position_ms;
+            s_media_snapshot.anchor_us = esp_timer_get_time();
+        }
+        xSemaphoreGive(s_media_mutex);
+    }
+}
+
+void miplay_media_position_adjust(int32_t delta_ms)
+{
+    ensure_mutexes();
+    if (xSemaphoreTake(s_media_mutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+        s_media_snapshot.accum_ms += delta_ms;
+        // 同步更新 position_ms 保持一致
+        s_media_snapshot.position_ms = s_media_snapshot.accum_ms;
+        // 重建锚点，从新位置继续插值
+        if (s_media_snapshot.playing && !s_media_snapshot.paused) {
+            s_media_snapshot.anchor_us = esp_timer_get_time();
         }
         xSemaphoreGive(s_media_mutex);
     }

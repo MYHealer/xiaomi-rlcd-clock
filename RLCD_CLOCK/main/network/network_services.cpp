@@ -27,15 +27,22 @@
 #include "sensor_time.h"
 #include "setup_portal_control.h"
 #include "startup_state.h"
+#include "ui_visible_data_sync.h" /* 活动页联网门控：active_page_allows_*_sync */
 #include "ui_work_page_catalog.h"
 #include "weather_state.h"
 #include "weather_update.h"
+#include "xiaomi_note_client.h"
+#include "xiaomi_todo_xfer.h"
+#include "xiaomi_note_state.h"
+#include "note_persistence.h"
+#include "tf_cardInit.h"
 #include "wifi_idle_stop_policy.h"
 #include "wifi_portal_state.h"
 #include "wifi_radio_services_internal.h"
 
 #include <esp_log.h>
 #include <esp_timer.h>
+#include <esp_heap_caps.h>
 
 static constexpr uint32_t kNetworkShortRetryWaitMs = 1000;
 static constexpr uint32_t kNetworkWifiConnectTimeoutMs = 45000;
@@ -403,7 +410,32 @@ static bool execute_connected_sync_window(const NetworkSyncSchedule &schedule,
             return false;
         }
     }
-    if (schedule.weather_due) {
+    /* ── 投屏/活动页硬闸门 ──
+     * schedule 与 requests 都是 const，故不就地改写，而是算出本地开关。
+     * 这里复查一次而不只靠上面的 schedule_input：schedule 可能来自上一轮
+     * 的重试态，而投屏可能在这中间开始。manual_* 是用户显式发起的，永远放行。 */
+    const bool allow_weather_sync =
+        requests.manual_weather || active_page_allows_weather_sync();
+    const bool allow_saying_sync =
+        requests.manual_saying || active_page_allows_saying_sync();
+    const bool allow_notes_sync = active_page_allows_notes_sync();
+    const bool do_weather = schedule.weather_due && allow_weather_sync;
+    const bool do_saying = schedule.saying_due && allow_saying_sync;
+    const bool do_notes = requests.visible_xiaomi_notes && allow_notes_sync;
+
+    if (schedule.weather_due && !do_weather) {
+        ESP_LOGI(TAG, "weather sync skipped: casting session or page not needing it");
+    }
+    if (schedule.saying_due && !do_saying) {
+        ESP_LOGI(TAG, "daily saying sync skipped: casting session or page not needing it");
+    }
+    if (requests.visible_xiaomi_notes && !do_notes) {
+        ESP_LOGI(TAG, "notes sync skipped: casting session or page not needing it");
+        /* 清掉置位，避免每一轮都重复尝试同一次被门控掉的请求 */
+        app_event_group_clear_bits(kVisibleXiaomiNotesSyncBit);
+    }
+
+    if (do_weather) {
         const WorkPageDataRequirements pages =
             capture_network_refresh_page_availability();
         const WeatherUpdateScope scope =
@@ -416,12 +448,40 @@ static bool execute_connected_sync_window(const NetworkSyncSchedule &schedule,
         }
         weather_ok = result == WeatherUpdateResult::kSuccess;
         weather_resource_deferred = result == WeatherUpdateResult::kResourceDeferred;
-        if (!settle_between_network_operations(schedule.saying_due)) {
+        if (!settle_between_network_operations(do_saying)) {
             return false;
         }
     }
-    if (schedule.saying_due) {
+    if (do_saying) {
         saying_ok = perform_daily_saying_update();
+        if (!network_sync_continuation_allowed()) {
+            return false;
+        }
+    }
+    bool xiaomi_notes_ok = false;
+    if (do_notes) {
+        if (xiaomi_note_credentials_configured()) {
+            xiaomi_note_snapshot_clear();
+            // 写回旁路表与快照同生命周期：每轮同步重建，避免陈旧 eTag
+            // 残留（eTag 每次 update 后都会分叉，旧值会让写回静默失效）。
+            xiaomi_todo_xfer_reset();
+            xiaomi_note_snapshot_begin_write();
+            size_t note_count = xiaomi_note_fetch_entries();
+            size_t total = xiaomi_note_fetch_todo_entries(note_count);
+            xiaomi_note_snapshot_set_count(total);
+            xiaomi_note_snapshot_end_write();
+            // Save to TF card for persistence across reboots.
+            {
+                XiaomiNoteSnapshot snap = xiaomi_note_snapshot_read();
+                char sync_tag[32] = "0";
+                xiaomi_note_load_sync_tag(sync_tag, sizeof(sync_tag));
+                note_cache_save(snap.entries, snap.count, sync_tag);
+            }
+            xiaomi_notes_ok = total > 0;
+        } else {
+            ESP_LOGW(TAG, "xiaomi notes sync requested but credentials not configured");
+        }
+        app_event_group_clear_bits(kVisibleXiaomiNotesSyncBit);
         if (!network_sync_continuation_allowed()) {
             return false;
         }
@@ -557,6 +617,33 @@ void network_sync_task(void *)
                  sync_runtime.boot_refresh.saying_due);
     }
 
+    // Load note/todo cache from TF card before entering sync loop.
+    // This lets the UI display cached data immediately on boot.
+    // NOTE: Allocate from PSRAM to avoid stack overflow in 8KB network task.
+    {
+        auto *cached = static_cast<XiaomiNoteEntry *>(
+            heap_caps_malloc(kXiaomiNoteMaxEntries * sizeof(XiaomiNoteEntry),
+                             MALLOC_CAP_SPIRAM));
+        if (cached) {
+            size_t cached_count = 0;
+            char cached_sync_tag[32] = "0";
+            if (note_cache_load(cached, &cached_count, cached_sync_tag,
+                                kXiaomiNoteMaxEntries)) {
+                xiaomi_note_snapshot_clear();
+                xiaomi_note_snapshot_begin_write();
+                for (size_t i = 0; i < cached_count; i++) {
+                    xiaomi_note_snapshot_write_entry(i, &cached[i]);
+                }
+                xiaomi_note_snapshot_set_count(cached_count);
+                xiaomi_note_snapshot_end_write();
+                xiaomi_note_save_sync_tag(cached_sync_tag);
+                ESP_LOGI(TAG, "boot cache: %d notes loaded, syncTag=%s",
+                         (int)cached_count, cached_sync_tag);
+            }
+            heap_caps_free(cached);
+        }
+    }
+
     for (;;) {
         // Consume only the edge-like state notification before reading the
         // latest runtime state. Sync request bits stay level-triggered.
@@ -588,6 +675,40 @@ void network_sync_task(void *)
         NetworkSyncRequestSnapshot requests = snapshot_network_sync_requests();
         const NetworkSyncAvailability runtime =
             capture_network_runtime_availability();
+
+        // ★ 后台周期同步：每 60 秒自动拉取笔记/待办。
+        //   条件：凭据已配置 + 非低电量 + 非离线 + 【当前在看笔记/待办页】。
+        //
+        // ⚠ 最后那条门控是 2026-09-17 补的，之前漏了：
+        //   原先「即使用户不在待办页也拉」—— 但那意味着看音乐页时也每 60s
+        //   跑一条笔记 HTTPS。内部 RAM 谷值仅 ~4KB 时这条 TLS 会抢 DMA 内存，
+        //   触发 AES 描述符分配失败 → 笔记/歌词 HTTPS 静默失败 → 无声+无歌词。
+        //   现在改为：只有用户真的停在笔记/待办页才周期拉取；离开该页即停。
+        //   用户手动触发的同步（kVisibleXiaomiNotesSyncBit 由 UI/设置置位）
+        //   走另一条路径，不受影响。
+        {
+            static TickType_t s_next_notes_periodic_sync = 0;
+            const TickType_t now_tick = xTaskGetTickCount();
+            if (s_next_notes_periodic_sync == 0) {
+                // 首次：boot 同步已由 main.cpp 触发，安排下一次 60 秒后
+                s_next_notes_periodic_sync = now_tick + pdMS_TO_TICKS(60000);
+            }
+            const bool notes_page_visible = active_page_allows_notes_sync();
+            if (!notes_page_visible) {
+                // 不在笔记/待办页：把下一次同步推后，避免离开一段时间后
+                // 一回到该页就立刻全量拉取（那时内部 RAM 已被投屏吃紧）。
+                s_next_notes_periodic_sync = now_tick + pdMS_TO_TICKS(60000);
+            } else if (!runtime.low_battery_mode && !runtime.offline_mode &&
+                       xiaomi_note_credentials_configured() &&
+                       (int32_t)(now_tick - s_next_notes_periodic_sync) >= 0) {
+                s_next_notes_periodic_sync = now_tick + pdMS_TO_TICKS(60000);
+                app_event_group_set_bits(kVisibleXiaomiNotesSyncBit);
+                ESP_LOGI(TAG, "notes periodic sync triggered (next in 60s)");
+                // Re-snapshot so this iteration picks up the bit
+                requests = snapshot_network_sync_requests();
+            }
+        }
+
         int ota_state = ota_runtime_state_load();
         if (ota_blocks_background_network_sync(ota_state)) {
             wait_for_ota_network_block_change();
@@ -705,6 +826,19 @@ void network_sync_task(void *)
             sync_runtime.boot_refresh.weather_due;
         schedule_input.boot_saying_due =
             sync_runtime.boot_refresh.saying_due;
+
+        /* ── 活动页门控（2026-09-17）：不在相关页就不跑对应 HTTPS ──
+         * manual_* 是用户在设置里显式发起的，必须放行（用户主动要的照做）；
+         * boot_* / 周期性的才受当前页约束。
+         * 目的：音乐模式下不再有天气+一言+笔记三条 TLS 抢那 ~4KB 内部 RAM。 */
+        const bool page_allows_weather = active_page_allows_weather_sync();
+        const bool page_allows_saying = active_page_allows_saying_sync();
+        if (!page_allows_weather) {
+            schedule_input.boot_weather_due = false;
+        }
+        if (!page_allows_saying) {
+            schedule_input.boot_saying_due = false;
+        }
         NetworkSyncSchedule schedule = calculate_network_sync_schedule(schedule_input);
         defer_automatic_boot_https_for_memory(
             &schedule,
@@ -712,7 +846,8 @@ void network_sync_task(void *)
             now,
             sync_runtime);
 
-        if (!schedule.ntp_due && !schedule.weather_due && !schedule.saying_due) {
+        if (!schedule.ntp_due && !schedule.weather_due && !schedule.saying_due &&
+            !requests.visible_xiaomi_notes) {
             uint32_t wait_ms = network_idle_wait_ms(
                 now,
                 schedule.next_boot_due_at,
@@ -724,6 +859,11 @@ void network_sync_task(void *)
             if (wifi_stop_result == WifiRadioIdleStopResult::kRetryRequired &&
                 wait_ms > wifi_stop_retry_wait_ms) {
                 wait_ms = wifi_stop_retry_wait_ms;
+            }
+            // ★ 笔记周期同步：限制最大等待 60 秒，确保任务定期醒来
+            //   检查周期同步定时器（在循环开头）。
+            if (xiaomi_note_credentials_configured() && wait_ms > 60000) {
+                wait_ms = 60000;
             }
             wait_for_network_sync_event(wait_ms);
             continue;

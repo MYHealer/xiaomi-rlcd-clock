@@ -29,8 +29,11 @@
 #include "ui_work_page_layout.h"
 #include "ui_page_state.h"
 #include "miplay_media_state.h"
+#include "espnow_sync.h"
+#include "espnow_audio_sync.h"
 #include "lyric_bridge.h"
 #include "spectrum.h"
+#include "audio_services.h"
 
 #include <esp_attr.h>
 #include <esp_log.h>
@@ -594,9 +597,39 @@ bool update_miplay_player_page(const struct tm &local)
         changed = true;
     }
 
-    // 进度条
+    // 进度条（使用本地插值位置，比手机推送更平滑）
     if (snap.duration_ms > 0) {
-        int progress = static_cast<int>((snap.position_ms * kProgressMax) / snap.duration_ms);
+        const int64_t pos_ms = miplay_media_position_interpolated();
+        // ESP-NOW 同步：直接用手机 position 比较 drift
+        espnow_sync_update_drift(pos_ms);
+        /* ── Sonic 变速不变调对齐：暂时停用 ──
+         * 该延迟同步（drift → Sonic 速度）实现尚不完善，先注释保留以便后续
+         * 重新开启与优化。停用期间固定 speed=1.0，即原速播放不做拉伸。
+         *
+         * 保留 espnow_sync_update_drift()/espnow_sync_notify_position() 两个
+         * 通信层调用（drift 统计与位置广播仍可用），仅摘掉执行器。
+         */
+        miplay_set_sonic_speed(1.0f);
+#if 0
+        {
+            int32_t drift = espnow_sync_status().drift_ms;
+            audio_sync_update_drift(drift);
+            bool need_discard = false;
+            float speed = audio_sync_calc_speed(&need_discard);
+            /* speed 接近 1.0 时 snap → 输出任务绕过 Sonic，避免内部缓冲卡顿 */
+            if (speed > 0.995f && speed < 1.005f) speed = 1.0f;
+            miplay_set_sonic_speed(speed);
+            if (need_discard) {
+                ESP_LOGW(kTag, "espnow: drift=%ld ms too large, need discard", (long)drift);
+            }
+        }
+#endif
+        // 主动广播本机 position（UI 任务周期调用，内部限速 200ms）。
+        // 不能只在手机回调里发——手机约 1 秒才推一次 position，
+        // 对端插值要撑 1 秒，时钟漂移被放大成数百毫秒锯齿。
+        espnow_sync_notify_position(pos_ms, snap.playing, snap.paused,
+                                    snap.title, snap.artist);
+        int progress = static_cast<int>((pos_ms * kProgressMax) / snap.duration_ms);
         if (progress < 0) progress = 0;
         if (progress > kProgressMax) progress = kProgressMax;
         if (progress != s_last_progress) {
@@ -608,15 +641,18 @@ bool update_miplay_player_page(const struct tm &local)
         }
     }
 
-    // 当前时间（进度条左侧，跟随位置更新）
-    if (snap.position_ms != s_last_position_ms) {
-        s_last_position_ms = snap.position_ms;
-        if (s_cur_time_label) {
-            char buf[16];
-            format_time(buf, sizeof(buf), snap.position_ms);
-            lv_label_set_text(s_cur_time_label, buf);
+    // 当前时间（进度条左侧，跟随插值位置更新）
+    {
+        const int64_t pos_ms = miplay_media_position_interpolated();
+        if (pos_ms != s_last_position_ms) {
+            s_last_position_ms = pos_ms;
+            if (s_cur_time_label) {
+                char buf[16];
+                format_time(buf, sizeof(buf), pos_ms);
+                lv_label_set_text(s_cur_time_label, buf);
+            }
+            changed = true;
         }
-        changed = true;
     }
 
     // 总时长（进度条右侧，仅元数据变化时更新）

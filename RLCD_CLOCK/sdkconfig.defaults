@@ -10,15 +10,128 @@ CONFIG_HTTPD_MAX_REQ_HDR_LEN=512
 CONFIG_SPIRAM=y
 CONFIG_SPIRAM_MODE_OCT=y
 CONFIG_SPIRAM_SPEED_80M=y
-CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=2048
+## ★★ 小分配落点阈值 2048 → 512（2026-09-17 内存规划）
+#
+# 语义（IDF v5.5.4 官方文档）：malloc() 请求 ≤ 阈值 → 优先内部 RAM；
+#   > 阈值 → 优先 PSRAM。首选区无块时【回退另一区】，是软策略不会分配失败。
+#
+# 改动动机 —— 实测内部堆的结构证据（[BOOTDMAPOOL] 探针）：
+#   alloc=288040（281KB）被切成 blocks=398 块，均块仅 724 字节。
+#   这 398 块正是"所有 ≤2KB 的分配全被塞进内部 DRAM"的直接后果
+#   （LVGL 对象、socket 结构、链表节点、字符串…每个都落在内部堆）。
+#   内部 DRAM 只有 ~300KB 却扛全部小对象，而 8MB PSRAM 几乎不承接小分配。
+#
+# 为什么降阈值是安全方向（与"缩 96KB DMA 池"的已否证试验【相反】）：
+#   本项让 >512B 的小分配改走 PSRAM → 【把占用者移走】，
+#   从而给普通内部堆减压；96KB 池在 caps 优先级里是 MALLOC_CAP_DEFAULT
+#   的【最后回退】来源（官方文档明文："仅当其他更高优先级的内部堆耗尽后，
+#   malloc() 才会回退使用此池"）→ 普通内部堆越宽松，该池被 malloc 侵占
+#   的概率越低。缩池试验是【把空间搬走】，方向相反，故与它不冲突。
+#
+# 前提核查（已做，结论=安全）：
+#   ① 全工程唯一 ISR 是 input_tasks.cpp:109 notify_button_edge()，
+#      函数体仅 notify_from_isr + portYIELD_FROM_ISR，【零内存分配】。
+#      官方要求"必须用片内内存的场景（如中断）应显式
+#      heap_caps_malloc(MALLOC_CAP_INTERNAL)"，本工程 ISR 无此需求。
+#   ② 若将来新增在 ISR 或 flash 关 cache 临界区内调 malloc() 的代码，
+#      必须显式带 MALLOC_CAP_INTERNAL，否则降阈值后会引入崩溃。
+#
+# ⚠ 验证要点：烧录后对比 allocations_blocks / dma_largest / internal_largest。
+#   若 blocks 未降或新增大分配失败，回退到 2048。
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=512
+# ★★ DMA/内部预留池 保持 96KB（2026-09-17 曾试缩至 16KB，已回退）。
+#
+# ── 缩池试验的实测结论（重要，勿重走）──
+#   试验动机：实测发现 96KB 池被【任务栈】切成 116 个碎片
+#     （free_blocks 仅 7，largest_free_block 2048，min_free 627），
+#     导致 I2S 的 26 次独立 DMA 分配失败（i2s_common.c:541）→ 无声。
+#   试验做法：96KB → 16KB，指望"把空间还给普通内部堆让栈去用"。
+#   试验结果：**I2S 仍然失败，且 dma_free 从 1599 降到 1059**（更差）。
+#     I2S 失败时：dma_free=1059 dma_largest=416 internal_largest=3584。
+#
+# ── 为什么缩池反而有害（关键机制）──
+#   本池的地址是【DMA 可达】的（esp_psram.c:564 按 MALLOC_CAP_DMA|INTERNAL
+#   实体分配）。池一旦缩小，被释放的地址回到普通内部堆，随即被
+#   【只要 INTERNAL、并不需要 DMA 能力】的任务栈拿走
+#     （heap_idf.c:43 portFREERTOS_HEAP_CAPS = INTERNAL|8BIT）。
+#   → 净效果：DMA 可达内存【减少】80KB，而这些字节被栈占着却
+#     不具备 DMA 能力可用性 → 池的存在本身是在为 DMA 需求"立桩"。
+#   结论：池不能缩。要改善 DMA 空间，只能【减少任务栈对内部 RAM 的占用】。
+#
+# ── 正确的排查方向（下一步待办）──
+#   内部 DRAM 的真实占用者（实测 internal_largest 会在投屏启动时
+#   从 7680 掉到 3584，internal_free 从 9339 掉到 4339）：
+#     · 37 处任务创建点，200KB+ 栈总量
+#     · 其中大栈：xiaozhi_ai 24KB、content_fetch 20KB、note_selftest 16KB、
+#       miplay_tcp 16KB、todo_writer 12KB、LVGL 8KB、airkan 8KB …
+#   ⚠ 但这些栈【不能一律搬 PSRAM】：FreeRTOS 栈要求 flash 擦写期间可访问，
+#     PSRAM 在 flash 操作时 cache 关闭不可用。
+#     硬证据：xiaozhi_ai.cpp:94-96 明文注释"该任务读 NVS，栈必须留内部"；
+#     xiaomi_note_state.cpp 的 content_fetch/todo_writer 自身调 nvs_open。
+#     （参见记忆 feedback/psram-stack-nvs-crash。）
+#   → 可行手段：① 删除/合并不必要的任务；② 对"确实不碰 flash/NVS 且
+#     已实测水位很低"的任务降栈；③ 检查是否有常驻任务可改为按需创建。
+#     每改一处都要用 uxTaskGetStackHighWaterMark 实测余量再定。
 CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=98304
 CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
+# ★ WiFi/lwIP 缓冲优先走 PSRAM（2026-09-17）。
+#
+# 起因：加入小米笔记后，投屏期间内部 RAM 常态只剩 4~5KB，最大连续块 608~1024，
+#   导致三条同源故障：屏幕 SPI 拿不到 DMA 中转缓冲（刷新不全/残留）、
+#   I2S 分配 DMA 描述符失败（无声）、音频会话失败被判为流结束（投屏秒退）。
+#
+# 判据（verify_round2.log 单次运行，1349~179055ms，无时间戳回绕）：
+#   internal_free 峰值仅 9795 字节，internal_largest 峰值仅 3712 字节；
+#   dma_largest 与 internal_largest 逐次相等（差值为 0）——说明不是 DMA 池
+#   独立泄漏，而是内部 RAM 整体被吃干。
+#
+# 占用者（启动日志 2347~2423ms WiFi 初始化）：
+#   WiFi 静态 rx 6×1600=9.6KB、动态 rx/tx 16+32 个缓冲（峰值 ~77KB）、
+#   TCP 窗口 14600×2=29KB（【每连接】一份，投屏时 RTSP+HTTP+TLS 三条并发）、
+#   mbox 队列若干、WiFi 任务栈 6656B + mDNS 任务（均强制内部）。
+#   未开本项时这些全部锁死在内部 RAM。
+#
+# 本项语义（IDF v5.5.4 esp_psram/Kconfig.spiram.common:100）：
+#   "Try to allocate memories of WiFi and LWIP in SPIRAM firstly.
+#    If failed, allocate internal memory" —— 是【优先+回落】的软策略，
+#   不是硬绑定，故不会因 PSRAM 不足而分配失败。默认 n，本工程原为 n。
+#   预计释放内部 RAM 50~70KB。
+#
+# ⚠ 注意：屏幕帧缓冲【不】在此列，它早已在 PSRAM（display_bsp.cpp:319，
+#   AlgorithmOptimization==3 走 MALLOC_CAP_SPIRAM）。曾试过把它搬走，
+#   实测无效——见 display_bsp.cpp:549-556 的「已否证的推论」，勿再重复。
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
 CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=6
 CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=16
 CONFIG_ESP_WIFI_RX_BA_WIN=6
+# ★ WiFi TX 缓存缓冲 32 → 8（2026-09-17 内存规划）。
+#
+# CACHE_TX_BUFFER 服务于 AMSDU/高吞吐发射路径，每块约 1.6KB，32 块 = 潜在 51KB
+# 内部 RAM。本项目是低频网络（投屏控制 + 笔记同步 + 歌词查询 + ESP-NOW），
+# 无高吞吐发射需求；投屏媒体流走 RTP/UDP 【接收】方向，与本项无关。
+# 降到 8 保留足够突发发射余量，释放约 38KB 内部 RAM（峰值口径）。
+CONFIG_ESP_WIFI_CACHE_TX_BUFFER_NUM=8
+CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=16
+CONFIG_ESP_WIFI_MGMT_SBUF_NUM=32
+# ★ lwIP 全局 socket 上限 10 → 16（2026-09-17，修"投屏秒退"）。
+#
+# 10 个 socket 对本项目不够用，是 【errno=23 (ENFILE)】的直接原因：
+#   [RTSP] data socket() failed: image=63 multi=-1 errno=23
+#   → multi_sock=-1 → 回落用 rtsp_sock 收 RTP → errno=109(ENOTCONN) → 秒退
+# 并存需求：MiPlay 控制口(8899) + RTSP 控制 + image_sock + multi_sock
+#   + 笔记 HTTPS(TLS) + 歌词 HTTPS(TLS) + UDP 调试(3333) + mDNS/ESP-NOW。
+# 每 socket 的 netconn/socket 结构在内部 RAM，10→16 仅增约 1~2KB，极其划算。
+# 注：这是【容量】项（池大小），与下面两项【峰值】项方向相反，都要做。
+CONFIG_LWIP_MAX_SOCKETS=16
 CONFIG_LWIP_TCPIP_RECVMBOX_SIZE=16
-CONFIG_LWIP_TCP_WND_DEFAULT=14600
-CONFIG_LWIP_TCP_SND_BUF_DEFAULT=14600
+# ★ TCP 默认窗口 14600 → 5760（IDF 默认值，2026-09-17 内存规划）。
+#
+# 窗口/SND_BUF 是【每连接】开销，原值每连接 29KB；投屏时 RTSP 控制 + 笔记
+# HTTPS + 歌词 HTTPS 三条并发 = 潜在 87KB 内部 RAM。
+# 本项目网络全在 LAN（延迟 <5ms），大窗口无收益；投屏媒体流走 RTP/UDP，
+# 不消耗 TCP 窗口。回到 IDF 默认 5760 对小窗高延迟有影响，但本项目不适用。
+CONFIG_LWIP_TCP_WND_DEFAULT=5760
+CONFIG_LWIP_TCP_SND_BUF_DEFAULT=5760
 CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
 CONFIG_MBEDTLS_DYNAMIC_BUFFER=y
 CONFIG_MBEDTLS_DYNAMIC_FREE_CONFIG_DATA=y
@@ -49,6 +162,9 @@ CONFIG_SR_WN_WN9S_NIHAOXIAOZHI=y
 # CONFIG_CODEC_ES8374_SUPPORT is not set
 # CONFIG_CODEC_ES8388_SUPPORT is not set
 # CONFIG_CODEC_TAS5805M_SUPPORT is not set
+# LVGL 对象池：真值由根 CMakeLists.txt 的 -DLV_MEM_SIZE=262144 + LV_MEM_POOL_ALLOC
+# 注入（256KB PSRAM 池）。下面这项被 -D 覆盖，改它【无效】—— 保留仅为避免
+# 重新生成默认值时来回抖动，别再照它调参。
 CONFIG_LV_MEM_SIZE_KILOBYTES=128
 CONFIG_LV_FONT_FMT_TXT_LARGE=y
 CONFIG_LV_FONT_MONTSERRAT_12=y

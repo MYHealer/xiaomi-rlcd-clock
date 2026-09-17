@@ -397,7 +397,7 @@ bool layout_settings_secondary_slot(
 {
     int slot = kSettingsPrimaryCount + index;
     if (navigation.page_order_mode || navigation.page_toggle_mode) {
-        int manager_item_count = navigation.page_order_mode ? visible_order_count : kWorkPageCount;
+        int manager_item_count = navigation.page_order_mode ? visible_order_count : kToggleItemCount;
         if (index >= manager_item_count) {
             set_obj_visible(s_settings_labels[slot], false);
             hide_settings_switch_slot(index);
@@ -416,7 +416,7 @@ bool layout_settings_secondary_slot(
                                   work_page_name(visible_order_pages[index]));
             hide_settings_switch_slot(index);
         } else {
-            set_secondary_text(secondary_items, index, work_page_name(index));
+            set_secondary_text(secondary_items, index, work_page_name(toggle_index_to_page_id(index)));
             if (s_settings_switch_dots[index]) {
                 lv_obj_set_pos(s_settings_switch_dots[index],
                                cell.x + settings_layout::kSettingsGridSwitchDotXOffset,
@@ -484,7 +484,7 @@ void update_settings_switch_slot(int index,
                primary == kSettingsPrimaryDisplay &&
                navigation.page_toggle_mode) {
         dot_visible = true;
-        dot_on = work_page_enabled_in_switch_snapshot(secondary_state, index);
+        dot_on = work_page_enabled_in_switch_snapshot(secondary_state, toggle_index_to_page_id(index));
     } else if (visible &&
                primary == kSettingsPrimaryDisplay &&
                !navigation.page_toggle_mode &&
@@ -541,7 +541,7 @@ bool update_settings_secondary_items(
         if (navigation.page_order_mode) {
             visible = i < visible_order_count;
         } else if (navigation.page_toggle_mode) {
-            visible = i < kWorkPageCount;
+            visible = i < kToggleItemCount;
         }
         set_obj_visible(s_settings_labels[slot], visible);
         if (visible) {

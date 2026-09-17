@@ -112,7 +112,7 @@ int clamp_settings_selection_for_mode(int primary, int selected, bool page_toggl
     if (!page_toggle_mode) {
         return clamp_settings_secondary(primary, selected);
     }
-    return clamp_selection_to_count(selected, kWorkPageCount);
+    return clamp_selection_to_count(selected, kToggleItemCount);
 }
 
 void handle_settings_key_short(int direction)
@@ -131,7 +131,7 @@ void handle_settings_key_short(int direction)
             kWorkPageCount;
     } else if (navigation.page_toggle_mode) {
         navigation.selection =
-            (navigation.selection + step + kWorkPageCount) % kWorkPageCount;
+            (navigation.selection + step + kToggleItemCount) % kToggleItemCount;
     } else if (navigation.focus_secondary) {
         int count = settings_secondary_count(primary);
         if (count > 0) {

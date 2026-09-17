@@ -9,6 +9,7 @@
 #include "ui_gallery_rotation_state.h"
 #include "ui_text_format.h"
 #include "weather_city_contract.h"
+#include "xiaomi_note_state.h"
 
 #include <esp_log.h>
 #include <stdarg.h>
@@ -39,6 +40,8 @@ constexpr const char *kSettingsOfflineOffText = "关";
 constexpr const char *kSettingsNetworkDiagText = "网络检测";
 constexpr const char *kSettingsFactoryResetConfirmText = "确认恢复";
 constexpr const char *kSettingsFactoryResetText = "恢复出厂设置";
+constexpr const char *kSettingsXiaomiLoginText = "登录小米账号";
+constexpr const char *kSettingsXiaomiLoginDoneText = "小米账号 已登录";
 constexpr const char *kSettingsSystemInfoText = "关于本机";
 constexpr const char *kSettingsCheckUpdateText = "检查更新";
 static_assert(kSettingsSecondaryTextSize > 1,
@@ -151,6 +154,9 @@ void populate_settings_secondary_items(
         set_secondary_text(secondary_items,
                            kSystemSettingsNetworkDiagItem,
                            kSettingsNetworkDiagText);
+        set_secondary_text(secondary_items,
+                           kSystemSettingsXiaomiLoginItem,
+                           kSettingsXiaomiLoginText);
         set_secondary_text(secondary_items,
                            kSystemSettingsFactoryResetItem,
                            settings_confirmation_pending(SettingsConfirmation::kFactoryReset)

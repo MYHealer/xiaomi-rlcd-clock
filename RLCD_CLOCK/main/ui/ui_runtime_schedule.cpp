@@ -16,6 +16,7 @@
 #include "ui_work_page_catalog.h"
 #include "ui_xiaozhi_auto_return.h"
 #include "ui_xiaozhi.h"
+#include "ui_xiaomi_notes.h"
 #include "xiaozhi_ai.h"
 #include "xiaozhi_auto_return_state.h"
 #include "wifi_portal_state.h"
@@ -30,6 +31,9 @@ namespace {
 #define UI_XIAOZHI_AUTO_RETURN_LOG "Xiaozhi idle timeout, returning to home page=%d"
 
 constexpr int64_t kUiRuntimeUsPerSecond = 1000000LL;
+
+// 笔记详情打开时的 UI 循环间隔：够低延迟跟手，又不至于让墨水屏整屏重绘跑满 CPU。
+constexpr uint32_t kNotesDetailActiveDelayMs = 60;
 
 int64_t current_wall_clock_us(time_t &sampled_wall_second)
 {
@@ -106,7 +110,7 @@ TickType_t ui_runtime_next_loop_delay_ticks(time_t sampled_wall_second,
         (!minute_level_wait || battery_blink_visible)
             ? next_second_delay_ticks(sampled_wall_second)
             : 0;
-    uint32_t delay_candidates[5] = {};
+    uint32_t delay_candidates[6] = {};
     delay_candidates[0] = minute_level_wait
                               ? next_minute_delay_ticks(sampled_wall_second)
                               : second_delay_ticks;
@@ -136,6 +140,11 @@ TickType_t ui_runtime_next_loop_delay_ticks(time_t sampled_wall_second,
     // 投屏播放音频时加速 UI 循环（200ms），让频谱跟手。
     if (active_page == kWorkPageMiPlayPlayer && is_audio_playing()) {
         delay_candidates[4] = pdMS_TO_TICKS(200);
+    }
+    // 笔记详情页打开时加速：方向键滚动需要低延迟重绘，否则每次滚动
+    // 都要等秒级调度唤醒，表现为卡顿。
+    if (active_page == kWorkPageXiaomiNotes && notes_detail_is_open()) {
+        delay_candidates[5] = pdMS_TO_TICKS(kNotesDetailActiveDelayMs);
     }
     return static_cast<TickType_t>(ui_shortest_delay_ticks(
         delay_candidates,

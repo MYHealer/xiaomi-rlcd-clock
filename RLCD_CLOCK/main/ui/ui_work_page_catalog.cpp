@@ -49,6 +49,8 @@ constexpr WorkPageDescriptor kWorkPageDescriptors[kWorkPageCount] = {
     {kWorkPageAggregateClock, "聚合时钟", kWorkPageTraitRequiresNetwork |
          kWorkPageTraitWeatherData | kWorkPageTraitExtendedWeatherData},
     {kWorkPageMiPlayPlayer, "音乐播放", kWorkPageTraitRequiresNetwork},
+    {kWorkPageXiaomiNotes, "小米笔记", kWorkPageTraitRequiresNetwork},
+    {kWorkPageTodo, "待办事项", kWorkPageTraitRequiresNetwork},
 };
 
 constexpr uint8_t kDefaultWorkPageOrder[kWorkPageCount] = {
@@ -61,6 +63,8 @@ constexpr uint8_t kDefaultWorkPageOrder[kWorkPageCount] = {
     kWorkPageXiaozhiAI,
     kWorkPageAggregateClock,
     kWorkPageMiPlayPlayer,
+    kWorkPageXiaomiNotes,
+    kWorkPageTodo,
 };
 StaticTaskMutex s_work_page_order_mutex;
 uint8_t s_work_page_order[kWorkPageCount] = {
@@ -73,6 +77,8 @@ uint8_t s_work_page_order[kWorkPageCount] = {
     kWorkPageXiaozhiAI,
     kWorkPageAggregateClock,
     kWorkPageMiPlayPlayer,
+    kWorkPageXiaomiNotes,
+    kWorkPageTodo,
 };
 constexpr const char *kUnknownWorkPageName = "未知页面";
 
@@ -82,7 +88,10 @@ constexpr WorkPageMask work_page_mask(int page)
 }
 
 constexpr WorkPageMask kAllWorkPageMask = static_cast<WorkPageMask>((1U << kWorkPageCount) - 1U);
-std::atomic<WorkPageMask> s_work_page_enabled_mask{kAllWorkPageMask};
+// MiPlayPlayer 默认不在轮播中，仅在投屏连接时 force-enable。
+constexpr WorkPageMask kDefaultWorkPageMask =
+    static_cast<WorkPageMask>(kAllWorkPageMask & ~work_page_mask(kWorkPageMiPlayPlayer));
+std::atomic<WorkPageMask> s_work_page_enabled_mask{kDefaultWorkPageMask};
 
 constexpr WorkPageMask work_page_mask_for_trait(uint8_t trait)
 {
@@ -324,6 +333,29 @@ const char *work_page_name(int page)
     return kWorkPageDescriptors[page].name;
 }
 
+int toggle_index_to_page_id(int index)
+{
+    if (index < 0 || index >= kToggleItemCount) {
+        return -1;
+    }
+    // 跳过 kWorkPageMiPlayPlayer (8)：0-7→0-7, 8→9, 9→10
+    if (index < kWorkPageMiPlayPlayer) {
+        return index;
+    }
+    return index + 1;
+}
+
+int page_id_to_toggle_index(int page)
+{
+    if (!is_valid_work_page_id(page) || page == kWorkPageMiPlayPlayer) {
+        return -1;
+    }
+    if (page < kWorkPageMiPlayPlayer) {
+        return page;
+    }
+    return page - 1;
+}
+
 int first_enabled_work_page()
 {
     const WorkPageMask page_mask = work_page_enabled_mask_load();
@@ -501,4 +533,13 @@ void force_enable_work_page_runtime(int page)
     }
     const auto bit = static_cast<WorkPageMask>(1U << page);
     s_work_page_enabled_mask.fetch_or(bit, std::memory_order_relaxed);
+}
+
+void force_disable_work_page_runtime(int page)
+{
+    if (!work_page_order_policy::is_work_page(page)) {
+        return;
+    }
+    const auto bit = static_cast<WorkPageMask>(1U << page);
+    s_work_page_enabled_mask.fetch_and(~bit, std::memory_order_relaxed);
 }
