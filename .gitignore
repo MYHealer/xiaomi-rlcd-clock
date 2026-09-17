@@ -1,0 +1,27 @@
+# ESP-IDF 构建产物
+build/
+sdkconfig
+sdkconfig.old
+
+# ESP-IDF Component Manager 自动下载的依赖（由 main/idf_component.yml 还原）
+managed_components/
+
+# 崩溃转储：含设备内存快照（WiFi 凭据 / 账号 token），禁止提交
+coredump.bin
+coredump*.bin
+
+# 编译与工具产物
+*.o
+*.a
+*.elf
+*.bin
+*.map
+*.pyc
+__pycache__/
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
