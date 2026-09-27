@@ -276,7 +276,7 @@ void on_key(airkan_t *handle, const airkan_event_t *ev, void *ctx)
         }
         // 设置页所有子界面（含 page_toggle_mode/page_order_mode/focus_secondary）
         // 统一走 handle_settings_key_long() 逐级返回。
-        // ★ 兜底：settings_page_requested() 可能在子模式下为 false，
+        // ★ 兜底：settings_page_requested() 在子模式下可能为 false，
         //   导航状态里只要有任何子模式标志也算在设置页内。
         {
             const SettingsNavigationSnapshot nav = settings_navigation_snapshot();
