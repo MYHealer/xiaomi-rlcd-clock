@@ -1217,6 +1217,44 @@ void draw_checkbox(lv_obj_t *parent, int x, int y, bool done,
     if (out_tick_b) *out_tick_b = line_b;
 }
 
+
+// 时钟图标：外圈圆 + 时针/分针（LVGL 线条绘制，不依赖字体字形）
+void draw_clock_icon(lv_obj_t *parent, int x, int y, int size)
+{
+    // 外圈
+    lv_obj_t *circle = lv_obj_create(parent);
+    lv_obj_set_pos(circle, x, y);
+    lv_obj_set_size(circle, size, size);
+    lv_obj_set_style_pad_all(circle, 0, LV_PART_MAIN);
+    lv_obj_set_style_radius(circle, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(circle, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_style_border_width(circle, 1, LV_PART_MAIN);
+    lv_obj_set_style_border_color(circle, lv_color_make(0x66, 0x66, 0x66), LV_PART_MAIN);
+    lv_obj_clear_flag(circle, LV_OBJ_FLAG_SCROLLABLE);
+
+    const int cx = x + size / 2;
+    const int cy = y + size / 2;
+    const int hand_len = size / 2 - 2;
+
+    // 时针（指向 10 点方向）
+    static lv_point_t hour_pts[2];
+    hour_pts[0] = {(lv_coord_t)cx, (lv_coord_t)cy};
+    hour_pts[1] = {(lv_coord_t)(cx - hand_len / 2), (lv_coord_t)(cy - hand_len / 2)};
+    lv_obj_t *hour_hand = lv_line_create(parent);
+    lv_line_set_points(hour_hand, hour_pts, 2);
+    lv_obj_set_style_line_width(hour_hand, 1, LV_PART_MAIN);
+    lv_obj_set_style_line_color(hour_hand, lv_color_make(0x66, 0x66, 0x66), LV_PART_MAIN);
+
+    // 分针（指向 2 点方向）
+    static lv_point_t min_pts[2];
+    min_pts[0] = {(lv_coord_t)cx, (lv_coord_t)cy};
+    min_pts[1] = {(lv_coord_t)(cx + hand_len * 2 / 3), (lv_coord_t)(cy - hand_len * 2 / 3)};
+    lv_obj_t *min_hand = lv_line_create(parent);
+    lv_line_set_points(min_hand, min_pts, 2);
+    lv_obj_set_style_line_width(min_hand, 1, LV_PART_MAIN);
+    lv_obj_set_style_line_color(min_hand, lv_color_make(0x66, 0x66, 0x66), LV_PART_MAIN);
+}
+
 // 一级卡片用的简写：只关心方框句柄（反色靠遍历子对象完成）。
 void create_checkbox(lv_obj_t *parent, bool done, int x, int y)
 {
@@ -1299,6 +1337,37 @@ void create_todo_card(lv_obj_t *parent, const XiaomiNoteEntry *entry,
     format_date(date_buf, sizeof(date_buf), entry->modify_date);
     lv_label_set_text(date_label, date_buf);
     lv_obj_align(date_label, LV_ALIGN_TOP_RIGHT, 0, inner_y);
+
+    // ★ 有提醒时间的待办：在日期下方画时钟图标 + 提醒时刻
+    {
+        const uint32_t remind_sec =
+            (uint32_t)entry->reserved[0] |
+            ((uint32_t)entry->reserved[1] << 8) |
+            ((uint32_t)entry->reserved[2] << 16) |
+            ((uint32_t)entry->reserved[3] << 24);
+        if (remind_sec > 0 && entry->reserved[4] > 0) {
+            const time_t rt = (time_t)remind_sec;
+            struct tm tm_remind = {};
+            if (localtime_r(&rt, &tm_remind)) {
+                // 时钟图标：在日期正下方
+                const int icon_size = 12;
+                const int icon_x = card_w - kCardPadX - kDateW + 2;
+                const int icon_y = inner_y + kSubjectH - 2;
+                draw_clock_icon(w.card, icon_x, icon_y, icon_size);
+                // 提醒时间文本 "HH:MM"
+                lv_obj_t *time_label = lv_label_create(w.card);
+                char time_buf[8];
+                snprintf(time_buf, sizeof(time_buf), "%02d:%02d",
+                         tm_remind.tm_hour, tm_remind.tm_min);
+                lv_label_set_text(time_label, time_buf);
+                lv_obj_set_style_text_font(time_label, &zh_font_16, 0);
+                lv_obj_set_style_text_color(time_label,
+                    lv_color_make(0xE6, 0x7E, 0x22), 0);  // 橙色提示
+                lv_obj_align(time_label, LV_ALIGN_TOP_RIGHT, 0,
+                             inner_y + kSubjectH - 2);
+            }
+        }
+    }
 
     inner_y += kSubjectH + 3;
 
