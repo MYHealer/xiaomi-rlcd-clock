@@ -13,6 +13,10 @@
 #include "audio_services_internal.h"
 #include "codec_bsp.h"
 #include "chime_runtime_state.h"
+#include "esp_tts.h"
+#include "tf_cardInit.h"
+
+#include "esp_tts_voice_xiaole.h"
 
 #include "xiaomi_note_state.h"
 #include "pomodoro_services.h"
@@ -367,6 +371,117 @@ TodoReminderHit check_due_todo_reminders()
     return hit;
 }
 
+
+// ★ TTS 语音数据缓存（PSRAM，一次加载复用）
+static void *s_tts_voice_data = nullptr;
+static esp_tts_voice_t *s_tts_voice = nullptr;
+static size_t s_tts_voice_data_size = 0;
+
+// 从 SD 卡加载语音数据到 PSRAM（一次加载，后续复用）
+static bool load_tts_voice_data()
+{
+    if (s_tts_voice_data && s_tts_voice) return true;
+
+    if (!tf_card_init()) {
+        ESP_LOGW(TAG, "tts: SD card not available");
+        return false;
+    }
+
+    const char *path = "/sdcard/weather_clock/voice_data_xiaole.dat";
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        ESP_LOGW(TAG, "tts: voice data not found at %s", path);
+        return false;
+    }
+    fseek(f, 0, SEEK_END);
+    const size_t file_size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+
+    if (file_size < 100000 || file_size > 8 * 1024 * 1024) {
+        ESP_LOGW(TAG, "tts: voice data size %u suspicious", (unsigned)file_size);
+        fclose(f);
+        return false;
+    }
+
+    void *buf = heap_caps_malloc(file_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!buf) {
+        ESP_LOGW(TAG, "tts: PSRAM alloc %u failed", (unsigned)file_size);
+        fclose(f);
+        return false;
+    }
+    if (fread(buf, 1, file_size, f) != file_size) {
+        ESP_LOGW(TAG, "tts: voice data read failed");
+        heap_caps_free(buf);
+        fclose(f);
+        return false;
+    }
+    fclose(f);
+
+    // 用 xiaole 模板（仅 6KB 元数据）+ SD 卡加载的音频数据
+    esp_tts_voice_t *voice = esp_tts_voice_set_init(
+        &esp_tts_voice_xiaole, buf);
+    if (!voice) {
+        ESP_LOGW(TAG, "tts: voice_set_init failed");
+        heap_caps_free(buf);
+        return false;
+    }
+
+    s_tts_voice_data = buf;
+    s_tts_voice_data_size = file_size;
+    s_tts_voice = voice;
+    ESP_LOGI(TAG, "tts: voice data loaded %u bytes from SD", (unsigned)file_size);
+    return true;
+}
+
+void play_todo_reminder_tts(const char *subject)
+{
+    // 先尝试 TTS，失败 fallback 到提示音
+    if (!load_tts_voice_data()) {
+        (void)play_chime_sound_blocking(kAlarmSoundIndex, alarm_stop_callback);
+        return;
+    }
+    if (!audio_try_mark_playing()) {
+        return;
+    }
+    CodecPort *codec = audio_prepare_codec_for_playback();
+    if (!codec) {
+        audio_finish_playback();
+        return;
+    }
+
+    esp_tts_handle_t tts = esp_tts_create(s_tts_voice);
+    if (!tts) {
+        ESP_LOGW(TAG, "tts create failed");
+        (void)play_chime_sound_blocking(kAlarmSoundIndex, alarm_stop_callback);
+        audio_finish_playback();
+        return;
+    }
+
+    char speak_text[96];
+    snprintf(speak_text, sizeof(speak_text), "提醒您，%s", subject);
+    ESP_LOGI(TAG, "tts speak: %s", speak_text);
+
+    if (esp_tts_parse_chinese(tts, speak_text)) {
+        const int volume = chime_runtime_volume_percent();
+        codec->CodecPort_SetSpeakerVol(volume);
+        int pcm_len = 0;
+        int total = 0;
+        while (true) {
+            short *pcm = esp_tts_stream_play(tts, &pcm_len, 4);
+            if (!pcm || pcm_len <= 0) break;
+            codec->CodecPort_PlayWrite(pcm, pcm_len * sizeof(short));
+            total += pcm_len;
+        }
+        ESP_LOGI(TAG, "tts done: %d samples", total);
+    } else {
+        ESP_LOGW(TAG, "tts parse failed");
+        (void)play_chime_sound_blocking(kAlarmSoundIndex, alarm_stop_callback);
+    }
+
+    esp_tts_destroy(tts);
+    audio_finish_playback();
+}
+
 void run_todo_reminder_ring(const char *id, const char *subject)
 {
     ESP_LOGI(TAG, "todo reminder ringing: %s", subject);
@@ -374,11 +489,10 @@ void run_todo_reminder_ring(const char *id, const char *subject)
     wait_for_xiaozhi_audio_release();
     notify_ui_task();
 
-    // ★ 提示音播报（2026-09-27）：TTS 语音数据 3.5MB 超出 app 分区容量
-    //   （overflow 0x383fd0），无法嵌入固件。闹钟也是用预录 PCM 提示音。
-    //   后续可从 SD 卡加载 voice_data_xiaoxin.dat 实现 TTS。
+    // ★ 中文 TTS 播报（2026-09-27）：从 SD 卡加载语音数据到 PSRAM，
+    //   3.8MB voice_data_xiaoxin.dat 塞不进 app 分区，但 PSRAM 有 6MB+ 空闲。
     ESP_LOGI(TAG, "todo reminder alert: %s", subject);
-    (void)play_chime_sound_blocking(kAlarmSoundIndex, alarm_stop_callback);
+    play_todo_reminder_tts(subject);
 }
 
 void run_alarm_ring()
