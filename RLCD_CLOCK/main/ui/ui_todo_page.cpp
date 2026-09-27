@@ -1349,22 +1349,21 @@ void create_todo_card(lv_obj_t *parent, const XiaomiNoteEntry *entry,
             const time_t rt = (time_t)remind_sec;
             struct tm tm_remind = {};
             if (localtime_r(&rt, &tm_remind)) {
-                // 时钟图标：在日期正下方
-                const int icon_size = 12;
-                const int icon_x = card_w - kCardPadX - kDateW + 2;
-                const int icon_y = inner_y + kSubjectH - 2;
-                draw_clock_icon(w.card, icon_x, icon_y, icon_size);
-                // 提醒时间文本 "HH:MM"
-                lv_obj_t *time_label = lv_label_create(w.card);
+                // ★ 时钟+时间放日期同一行左侧（右对齐布局，不另起一行防截断）
                 char time_buf[8];
                 snprintf(time_buf, sizeof(time_buf), "%02d:%02d",
                          tm_remind.tm_hour, tm_remind.tm_min);
+                // 时间文本：右对齐到日期左边
+                lv_obj_t *time_label = lv_label_create(w.card);
                 lv_label_set_text(time_label, time_buf);
                 lv_obj_set_style_text_font(time_label, &zh_font_16, 0);
                 lv_obj_set_style_text_color(time_label,
-                    lv_color_make(0xE6, 0x7E, 0x22), 0);  // 橙色提示
-                lv_obj_align(time_label, LV_ALIGN_TOP_RIGHT, 0,
-                             inner_y + kSubjectH - 2);
+                    lv_color_make(0xE6, 0x7E, 0x22), 0);
+                lv_obj_align(time_label, LV_ALIGN_TOP_RIGHT,
+                             -kDateW - 2, inner_y);
+                // 时钟图标：时间文本左边
+                draw_clock_icon(w.card, card_w - kCardPadX - kDateW - 52,
+                                inner_y + 2, 12);
             }
         }
     }

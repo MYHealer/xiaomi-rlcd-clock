@@ -10,6 +10,11 @@
 #include "app_task_readiness.h"
 #include "app_tick_time.h"
 #include "audio_services.h"
+#include "esp_tts.h"
+#include "esp_tts_voice_xiaole.h"
+#include "audio_services_internal.h"
+#include "codec_bsp.h"
+#include "chime_runtime_state.h"
 #include "xiaomi_note_state.h"
 #include "pomodoro_services.h"
 #include "reminder_schedule.h"
@@ -368,8 +373,59 @@ void run_todo_reminder_ring(const char *id, const char *subject)
     ESP_LOGI(TAG, "todo reminder ringing: %s", subject);
     mark_reminder_fired(id);
     wait_for_xiaozhi_audio_release();
-    (void)play_chime_sound_blocking(kAlarmSoundIndex, alarm_stop_callback);
     notify_ui_task();
+
+    // ★ 中文 TTS 播报（2026-09-27）：用 esp-tts 合成语音
+    //   "提醒您：<待办标题>"
+    if (!audio_try_mark_playing()) {
+        return;
+    }
+    CodecPort *codec = audio_prepare_codec_for_playback();
+    if (!codec) {
+        audio_finish_playback();
+        return;
+    }
+
+    // 初始化 TTS（每次用完释放，避免常驻占用 ~200KB 语音数据内存）
+    esp_tts_voice_t *voice = esp_tts_voice_set_init(&esp_tts_voice_xiaole, nullptr);
+    if (!voice) {
+        ESP_LOGW(TAG, "tts voice init failed");
+        audio_finish_playback();
+        return;
+    }
+    esp_tts_handle_t tts = esp_tts_create(voice);
+    if (!tts) {
+        ESP_LOGW(TAG, "tts create failed");
+        esp_tts_voice_set_free(voice);
+        audio_finish_playback();
+        return;
+    }
+
+    // 拼接播报文本："提醒您，" + subject
+    char speak_text[96];
+    snprintf(speak_text, sizeof(speak_text), "提醒您，%s", subject);
+    ESP_LOGI(TAG, "tts speak: %s", speak_text);
+
+    if (esp_tts_parse_chinese(tts, speak_text)) {
+        const int volume = chime_runtime_volume_percent();
+        codec->CodecPort_SetSpeakerVol(volume);
+        int pcm_len = 0;
+        int total_samples = 0;
+        // 逐块取 PCM 送 codec 播放
+        while (true) {
+            short *pcm = esp_tts_stream_play(tts, &pcm_len, 4);
+            if (!pcm || pcm_len <= 0) break;
+            codec->CodecPort_PlayWrite(pcm, pcm_len * sizeof(short));
+            total_samples += pcm_len;
+        }
+        ESP_LOGI(TAG, "tts playback done: %d samples", total_samples);
+    } else {
+        ESP_LOGW(TAG, "tts parse chinese failed");
+    }
+
+    esp_tts_destroy(tts);
+    esp_tts_voice_set_free(voice);
+    audio_finish_playback();
 }
 
 void run_alarm_ring()
