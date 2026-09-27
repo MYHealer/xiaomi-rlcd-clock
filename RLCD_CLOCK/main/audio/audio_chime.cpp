@@ -115,13 +115,14 @@ bool create_audio_task(TaskFunction_t task_fn,
         ESP_LOGW(TAG, AUDIO_TASK_FUNCTION_UNAVAILABLE_LOG_FORMAT, display_name);
         return false;
     }
-    BaseType_t ok = xTaskCreatePinnedToCore(task_fn,
+    BaseType_t ok = xTaskCreatePinnedToCoreWithCaps(task_fn,
                                             rtos_name,
                                             task_stack,
                                             task_arg,
                                             task_priority,
                                             nullptr,
-                                            kAudioTaskCore);
+                                            kAudioTaskCore,
+                                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (ok != pdPASS) {
         ESP_LOGW(TAG,
                  AUDIO_TASK_CREATE_FAILED_LOG_FORMAT,

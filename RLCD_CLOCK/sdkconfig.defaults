@@ -72,7 +72,7 @@ CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=512
 #   → 可行手段：① 删除/合并不必要的任务；② 对"确实不碰 flash/NVS 且
 #     已实测水位很低"的任务降栈；③ 检查是否有常驻任务可改为按需创建。
 #     每改一处都要用 uxTaskGetStackHighWaterMark 实测余量再定。
-CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=98304
+CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=16384
 CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
 # ★ WiFi/lwIP 缓冲优先走 PSRAM（2026-09-17）。
 #

@@ -294,13 +294,14 @@ bool start_captive_dns_server()
     }
     // Publish the committed start before the new task can run and report Stopped.
     s_captive_dns_task.mark_running();
-    BaseType_t ok = xTaskCreatePinnedToCore(captive_dns_task,
+    BaseType_t ok = xTaskCreatePinnedToCoreWithCaps(captive_dns_task,
                                             kCaptiveDnsTaskName,
                                             kCaptiveDnsTaskStack,
                                             nullptr,
                                             kCaptiveDnsTaskPriority,
                                             nullptr,
-                                            kCaptiveDnsTaskCore);
+                                            kCaptiveDnsTaskCore,
+                                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (ok != pdPASS) {
         s_captive_dns_task.mark_stopped();
         ESP_LOGW(TAG, CAPTIVE_DNS_TASK_START_FAILED_LOG);
