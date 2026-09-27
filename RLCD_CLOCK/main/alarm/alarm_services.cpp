@@ -386,17 +386,21 @@ void run_todo_reminder_ring(const char *id, const char *subject)
         return;
     }
 
-    // 初始化 TTS（每次用完释放，避免常驻占用 ~200KB 语音数据内存）
-    esp_tts_voice_t *voice = esp_tts_voice_set_init(&esp_tts_voice_xiaole, nullptr);
+    // 初始化 TTS：传入 xiaole 语音集的 data 指针（库内置音频数据）
+    esp_tts_voice_t *voice = esp_tts_voice_set_init(
+        &esp_tts_voice_xiaole,
+        (void *)esp_tts_voice_xiaole.data);
     if (!voice) {
-        ESP_LOGW(TAG, "tts voice init failed");
+        ESP_LOGW(TAG, "tts voice init failed, falling back to chime");
+        (void)play_chime_sound_blocking(kAlarmSoundIndex, alarm_stop_callback);
         audio_finish_playback();
         return;
     }
     esp_tts_handle_t tts = esp_tts_create(voice);
     if (!tts) {
-        ESP_LOGW(TAG, "tts create failed");
+        ESP_LOGW(TAG, "tts create failed, falling back to chime");
         esp_tts_voice_set_free(voice);
+        (void)play_chime_sound_blocking(kAlarmSoundIndex, alarm_stop_callback);
         audio_finish_playback();
         return;
     }
