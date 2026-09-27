@@ -274,10 +274,21 @@ void on_key(airkan_t *handle, const airkan_event_t *ev, void *ctx)
                 return;
             }
         }
-        if (settings_page_requested()) {
-            settings_activity_record(xTaskGetTickCount());
-            handle_settings_key_long();
-            notify_ui_task();
+        // 设置页所有子界面（含 page_toggle_mode/page_order_mode/focus_secondary）
+        // 统一走 handle_settings_key_long() 逐级返回。
+        // ★ 兜底：settings_page_requested() 可能在子模式下为 false，
+        //   导航状态里只要有任何子模式标志也算在设置页内。
+        {
+            const SettingsNavigationSnapshot nav = settings_navigation_snapshot();
+            const bool in_settings = settings_page_requested() ||
+                                     nav.page_toggle_mode ||
+                                     nav.page_order_mode ||
+                                     nav.focus_secondary;
+            if (in_settings) {
+                settings_activity_record(xTaskGetTickCount());
+                handle_settings_key_long();
+                notify_ui_task();
+            }
         }
         return;
     }
