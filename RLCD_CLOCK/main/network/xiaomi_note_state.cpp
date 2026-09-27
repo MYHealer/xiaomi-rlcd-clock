@@ -26,6 +26,8 @@ constexpr const char *kNvsNamespace = "xiaomi_notes";
 constexpr const char *kKeyServiceToken = "svc_token";
 constexpr const char *kKeySsecurity = "ssecurity";
 constexpr const char *kKeyCUserId = "cuid";
+constexpr const char *kKeyPassToken = "pass_token";
+constexpr const char *kKeyUserId = "user_id";
 constexpr const char *kKeySyncTag = "sync_tag";
 constexpr const char *kKeySyncStatus = "sync_status";
 
@@ -142,6 +144,26 @@ bool xiaomi_note_save_ssecurity(const char *value)
 bool xiaomi_note_save_cuser_id(const char *value)
 {
     return write_nvs_credential(kKeyCUserId, value);
+}
+
+bool xiaomi_note_load_pass_token(char *buf, size_t buf_size)
+{
+    return read_nvs_credential(kKeyPassToken, buf, buf_size);
+}
+
+bool xiaomi_note_save_pass_token(const char *value)
+{
+    return write_nvs_credential(kKeyPassToken, value);
+}
+
+bool xiaomi_note_load_user_id(char *buf, size_t buf_size)
+{
+    return read_nvs_credential(kKeyUserId, buf, buf_size);
+}
+
+bool xiaomi_note_save_user_id(const char *value)
+{
+    return write_nvs_credential(kKeyUserId, value);
 }
 
 bool xiaomi_note_load_sync_tag(char *buf, size_t buf_size)

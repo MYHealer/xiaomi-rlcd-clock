@@ -863,6 +863,67 @@ void xiaomi_login_qr_save_credentials()
     ESP_LOGI(kTag, "UI save: ssecurity=%s", g_save_ssec);
     xiaomi_note_save_cuser_id(g_save_cuid);
     ESP_LOGI(kTag, "UI save: cUserId=%s", g_save_cuid);
+    // ★ passToken + userId 必须一并保存：serviceToken ~24h 过期，
+    //   passToken 长期有效，过期后用它走 Phase1/Phase2 自动换新 serviceToken，
+    //   否则用户每天都要重新扫码。
+    xiaomi_note_save_pass_token(s_pass_token);
+    xiaomi_note_save_user_id(s_user_id);
+    ESP_LOGI(kTag, "UI save: passToken len=%d userId=%s",
+             (int)strlen(s_pass_token), s_user_id);
     ESP_LOGI(kTag, "credentials saved to NVS from UI task");
     s_status = XiaomiLoginQrStatus::kSuccess;
+}
+
+// ── 凭据自动刷新 ─────────────────────────────────────────────────
+// serviceToken ~24h 过期；passToken 长期有效。过期后用 passToken 走
+// Phase1/Phase2 换新 serviceToken，免去用户每天重新扫码。
+bool xiaomi_auth_refresh()
+{
+    static char pass_token[1024];
+    static char user_id[32];
+    static char service_token[1024];
+    static char ssecurity_out[256];
+    static char cuser_id_out[64];
+
+    memset(pass_token, 0, sizeof(pass_token));
+    memset(user_id, 0, sizeof(user_id));
+    if (!xiaomi_note_load_pass_token(pass_token, sizeof(pass_token)) ||
+        !xiaomi_note_load_user_id(user_id, sizeof(user_id))) {
+        ESP_LOGW(kTag, "auth refresh: passToken/userId not in NVS, need QR re-login");
+        return false;
+    }
+    if (!pass_token[0] || !user_id[0]) {
+        ESP_LOGW(kTag, "auth refresh: passToken or userId empty");
+        return false;
+    }
+
+    // cUserId 从 NVS 取（Phase1 可能返回新值，也写回）
+    static char cuser_id[64];
+    memset(cuser_id, 0, sizeof(cuser_id));
+    xiaomi_note_load_cuser_id(cuser_id, sizeof(cuser_id));
+
+    ESP_LOGI(kTag, "auth refresh: exchanging passToken (len=%d) for new serviceToken",
+             (int)strlen(pass_token));
+
+    // 复用登录时的 Phase1/Phase2 换取逻辑
+    memset(service_token, 0, sizeof(service_token));
+    memset(ssecurity_out, 0, sizeof(ssecurity_out));
+    memset(cuser_id_out, 0, sizeof(cuser_id_out));
+    if (!step_exchange_token(pass_token, user_id, cuser_id,
+                             service_token, sizeof(service_token),
+                             ssecurity_out, sizeof(ssecurity_out),
+                             cuser_id_out, sizeof(cuser_id_out))) {
+        ESP_LOGW(kTag, "auth refresh: token exchange failed");
+        return false;
+    }
+
+    // 新凭据写回 NVS
+    xiaomi_note_save_service_token(service_token);
+    xiaomi_note_save_ssecurity(ssecurity_out);
+    if (cuser_id_out[0]) {
+        xiaomi_note_save_cuser_id(cuser_id_out);
+    }
+    ESP_LOGI(kTag, "auth refresh OK: new serviceToken len=%d",
+             (int)strlen(service_token));
+    return true;
 }

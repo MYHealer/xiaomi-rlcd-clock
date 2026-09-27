@@ -33,3 +33,10 @@ const char *xiaomi_login_qr_error();
 // 保存凭据到 NVS（由 UI 任务在 kCredentialsReady 状态下调用）。
 // 必须在内部 RAM 栈任务中执行（PSRAM 栈任务调 NVS 会崩溃）。
 void xiaomi_login_qr_save_credentials();
+
+// 用 NVS 中的 passToken 自动刷新 serviceToken（~24h 过期）。
+// 内部走 Phase1/Phase2，与 QR 登录同一套换取逻辑。
+// 成功后新 serviceToken/ssecurity/cUserId 自动写回 NVS。
+// 返回 true = 刷新成功；false = passToken 也失效，需重新扫码。
+// ★ 必须在内部 RAM 栈任务中调用（内部走 NVS + TLS）。
+bool xiaomi_auth_refresh();

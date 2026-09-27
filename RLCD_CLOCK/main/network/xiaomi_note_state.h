@@ -44,6 +44,10 @@ bool xiaomi_note_load_cuser_id(char *buf, size_t buf_size);
 bool xiaomi_note_save_service_token(const char *value);
 bool xiaomi_note_save_ssecurity(const char *value);
 bool xiaomi_note_save_cuser_id(const char *value);
+bool xiaomi_note_load_pass_token(char *buf, size_t buf_size);
+bool xiaomi_note_save_pass_token(const char *value);
+bool xiaomi_note_load_user_id(char *buf, size_t buf_size);
+bool xiaomi_note_save_user_id(const char *value);
 
 // NVS syncTag 读写（增量同步游标）
 bool xiaomi_note_load_sync_tag(char *buf, size_t buf_size);

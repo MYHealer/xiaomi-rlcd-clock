@@ -7,6 +7,7 @@
 #include "scoped_http_client.h"
 #include "xiaomi_note_crypto.h"
 #include "xiaomi_note_state.h"
+#include "xiaomi_login_qr.h"
 #include "xiaomi_todo_xfer.h"
 #include "note_persistence.h"
 
@@ -435,26 +436,52 @@ size_t noteapi_request(const char *method,
 }
 
 // Thin wrappers so call sites read as the verb they mean.
-size_t noteapi_get(const NoteApiCredentials *cred,
+// 401 自动刷新：serviceToken ~24h 过期，检测到 401 后用 passToken 走
+// Phase1/Phase2 换新 serviceToken（参考 Do1e/mijia-api 的 _refresh_token），
+// 重载凭据后重试一次。失败则返回 0 交给上层处理。
+static bool noteapi_try_auth_refresh(NoteApiCredentials *cred)
+{
+    ESP_LOGI(TAG, "noteapi 401: attempting passToken refresh");
+    if (!xiaomi_auth_refresh()) {
+        ESP_LOGW(TAG, "noteapi 401: passToken refresh failed, need QR re-login");
+        return false;
+    }
+    // 刷新后从 NVS 重载新凭据
+    return load_credentials(cred);
+}
+
+size_t noteapi_get(const NoteApiCredentials *cred_in,
                    const char *path,
                    const char **extra_keys, const char **extra_values,
                    size_t extra_count,
                    uint32_t request_count,
                    char *resp_buf, size_t resp_buf_size)
 {
-    return noteapi_request("GET", cred, path, extra_keys, extra_values,
-                           extra_count, request_count, resp_buf, resp_buf_size);
+    NoteApiCredentials cred = *cred_in;
+    size_t len = noteapi_request("GET", &cred, path, extra_keys, extra_values,
+                                 extra_count, request_count, resp_buf, resp_buf_size);
+    if (len == 0 && noteapi_try_auth_refresh(&cred)) {
+        len = noteapi_request("GET", &cred, path, extra_keys, extra_values,
+                              extra_count, request_count, resp_buf, resp_buf_size);
+    }
+    return len;
 }
 
-size_t noteapi_post(const NoteApiCredentials *cred,
+size_t noteapi_post(const NoteApiCredentials *cred_in,
                     const char *path,
                     const char **extra_keys, const char **extra_values,
                     size_t extra_count,
                     uint32_t request_count,
                     char *resp_buf, size_t resp_buf_size)
 {
-    return noteapi_request("POST", cred, path, extra_keys, extra_values,
-                           extra_count, request_count, resp_buf, resp_buf_size);
+    NoteApiCredentials cred = *cred_in;
+    size_t len = noteapi_request("POST", &cred, path, extra_keys, extra_values,
+                                 extra_count, request_count, resp_buf, resp_buf_size);
+    if (len == 0 && noteapi_try_auth_refresh(&cred)) {
+        len = noteapi_request("POST", &cred, path, extra_keys, extra_values,
+                              extra_count, request_count, resp_buf, resp_buf_size);
+    }
+    return len;
 }
 
 // Streaming variant: reads response into a PSRAM buffer that grows on demand.
