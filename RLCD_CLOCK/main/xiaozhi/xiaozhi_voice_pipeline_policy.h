@@ -7,8 +7,11 @@ enum class XiaozhiVoicePipelineMode {
     kConversation,
 };
 
-inline constexpr unsigned kXiaozhiWakeFeedTaskStackBytes = 6144;
-inline constexpr unsigned kXiaozhiConversationFeedTaskStackBytes = 10240;
+// 唤醒词 6KB / 对话 10KB 在 AFE feed（AEC+降噪+WakeNet）下不够用，
+// 2026-09-27 coredump 实锤 xiaozhi_feed 栈溢出。栈本身已在 PSRAM，
+// 容量充裕，提到 16KB/20KB（对话含上行流式，需要更多余量）。
+inline constexpr unsigned kXiaozhiWakeFeedTaskStackBytes = 16384;
+inline constexpr unsigned kXiaozhiConversationFeedTaskStackBytes = 20480;
 
 constexpr unsigned xiaozhi_voice_feed_task_stack_bytes(
     XiaozhiVoicePipelineMode mode)

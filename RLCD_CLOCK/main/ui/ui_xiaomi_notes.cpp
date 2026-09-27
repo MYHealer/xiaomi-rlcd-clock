@@ -546,7 +546,7 @@ void show_note_list()
     for (size_t i = 0; i < snap.count && visible_count < kMaxCards; i++) {
         const XiaomiNoteEntry &entry = snap.entries[i];
         if (entry.status != 0) continue;
-        if (entry.type == 1) continue;  // 待办在 todo 页显示
+        if (entry.type != 0) continue;  // 只显示笔记（type=0），待办/清单在 todo 页显示
         s_visible_indices[visible_count] = static_cast<int>(i);
         // ★ 只给前 kMaxBuiltCards 条建 LVGL 对象，其余仅登记下标。
         //   一个卡片要 4 个 LVGL 对象 + 4 次样式设置，116 条就是 460+ 次
