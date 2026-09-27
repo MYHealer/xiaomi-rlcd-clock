@@ -288,7 +288,7 @@ cJSON *create_tool_call_result(const cJSON *params,
         static EXT_RAM_BSS_ATTR char notes_result[4096];
         notes_result[0] = ' ';
         bool ok = s_notes_handler(req, notes_result, sizeof(notes_result));
-        cJSON *result = create_tool_content(notes_result, ok);
+        cJSON *result = create_tool_content(notes_result, !ok);
         if (!result) {
             *error_code = kJsonRpcInternalError;
             *error_message = "notes tool failed";
