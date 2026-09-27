@@ -1206,6 +1206,27 @@ size_t extract_todos(const cJSON *root, size_t start_index)
             }
             entry.is_finish = all_done ? 1 : 0;
         }
+
+        // ★ 提醒时间（2026-09-27）：entity.remindTime (epoch ms) → reserved[0..3]
+        //   判据：remindTime > 0 且 remindType != 0 表示有提醒。
+        //   存 epoch 秒（uint32 LE）到 reserved[0..3]，reserved[4] 存 remindType。
+        {
+            entry.reserved[0] = entry.reserved[1] =
+                entry.reserved[2] = entry.reserved[3] = 0;
+            entry.reserved[4] = 0;
+            const cJSON *rt = cJSON_GetObjectItem(entity, "remindTime");
+            const cJSON *rtt = cJSON_GetObjectItem(entity, "remindType");
+            if (rt && cJSON_IsNumber(rt) && rt->valuedouble > 0) {
+                const uint32_t remind_sec =
+                    static_cast<uint32_t>(rt->valuedouble / 1000.0);
+                entry.reserved[0] = (uint8_t)(remind_sec & 0xFF);
+                entry.reserved[1] = (uint8_t)((remind_sec >> 8) & 0xFF);
+                entry.reserved[2] = (uint8_t)((remind_sec >> 16) & 0xFF);
+                entry.reserved[3] = (uint8_t)((remind_sec >> 24) & 0xFF);
+                entry.reserved[4] = (rtt && cJSON_IsNumber(rtt))
+                                       ? (uint8_t)rtt->valueint : 2;
+            }
+        }
         if (todo_deleted) continue;
 
         // ★ 写回素材登记（阶段B）：把 entity 原文 + 顶层 eTag + 清单 content 原文

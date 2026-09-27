@@ -10,6 +10,7 @@
 #include "app_task_readiness.h"
 #include "app_tick_time.h"
 #include "audio_services.h"
+#include "xiaomi_note_state.h"
 #include "pomodoro_services.h"
 #include "reminder_schedule.h"
 #include "runtime_health.h"
@@ -26,6 +27,7 @@
 #include <ctime>
 #include <cstdio>
 #include <cstring>
+#include <time.h>
 
 #include <esp_log.h>
 
@@ -285,6 +287,54 @@ void schedule_alarm_save_retry(TickType_t now,
     *deadline = now + delay_ticks;
 }
 
+
+// ★ 待办提醒检测（2026-09-27）：扫描 snapshot 中有 remindTime 的未完成待办，
+//   到期时播放提示音 + 屏幕通知。reserved[0..3]=epoch秒(LE), reserved[4]=remindType。
+struct TodoReminderHit {
+    char subject[64];
+    bool found;
+};
+
+TodoReminderHit check_due_todo_reminders()
+{
+    TodoReminderHit hit = {};
+    const time_t now = time(nullptr);
+    if (now < 1600000000) return hit;  // 时间未同步
+
+    const XiaomiNoteSnapshot snap = xiaomi_note_snapshot_read();
+    for (size_t i = 0; i < snap.count; i++) {
+        const XiaomiNoteEntry &e = snap.entries[i];
+        if (e.status != 0 || e.is_finish) continue;
+        if (e.type != kNoteTypeTodo && e.type != kNoteTypeTodoChecklist) continue;
+
+        // reserved[0..3] = uint32 LE epoch 秒
+        const uint32_t remind_sec =
+            (uint32_t)e.reserved[0] |
+            ((uint32_t)e.reserved[1] << 8) |
+            ((uint32_t)e.reserved[2] << 16) |
+            ((uint32_t)e.reserved[3] << 24);
+        if (remind_sec == 0 || e.reserved[4] == 0) continue;
+
+        // 到期窗口：remind_time <= now < remind_time + 60s（避免重复触发）
+        if ((uint32_t)now >= remind_sec && (uint32_t)now < remind_sec + 60) {
+            snprintf(hit.subject, sizeof(hit.subject), "%s", e.subject);
+            hit.found = true;
+            ESP_LOGI(TAG, "todo reminder due: %s", e.subject);
+            break;
+        }
+    }
+    return hit;
+}
+
+void run_todo_reminder_ring(const char *subject)
+{
+    ESP_LOGI(TAG, "todo reminder ringing: %s", subject);
+    wait_for_xiaozhi_audio_release();
+    // 播放提示音（复用闹钟音色）
+    (void)play_chime_sound_blocking(kAlarmSoundIndex, alarm_stop_callback);
+    notify_ui_task();
+}
+
 void run_alarm_ring()
 {
     s_stop_requested.store(false);
@@ -528,6 +578,13 @@ void alarm_task(void *)
         deferred_save_failures = 0;
         deferred_save_retry_at = 0;
         deferred_save_retry_scheduled = false;
+        // 待办提醒检测：每次循环检查到期待办
+        {
+            TodoReminderHit hit = check_due_todo_reminders();
+            if (hit.found) {
+                run_todo_reminder_ring(hit.subject);
+            }
+        }
         ulTaskNotifyTake(pdTRUE, alarm_wait_ticks);
     }
 }
