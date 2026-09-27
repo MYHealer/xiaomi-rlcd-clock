@@ -578,6 +578,11 @@ void ui_task(void *)
             if (visible_work_page != active_page) {
                 show_active_work_page();
                 visible_work_page = active_page;
+                // 进入笔记/待办页：立即触发一次同步，不等 60s 周期
+                if (visible_work_page == kWorkPageXiaomiNotes ||
+                    visible_work_page == kWorkPageTodo) {
+                    app_event_group_set_bits(kVisibleXiaomiNotesSyncBit);
+                }
                 apply_xiaozhi_page_activation(
                     visible_work_page == kWorkPageXiaozhiAI &&
                         !battery.low_battery_mode &&

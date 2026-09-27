@@ -1291,15 +1291,12 @@ size_t xiaomi_note_fetch_entries()
 
     // syncTag 语义二义：既是"增量起点"（首轮传 0 = 全量），又是"分页游标"
     // （翻页时必须回传上一页服务器给的 syncTag，否则服务器重复返回同一批）。
-    // ★ 增量同步（2026-09-27）：优先从 NVS 加载上次保存的 syncTag 作起点，
-    //   服务器只返回增量条目。首次（syncTag 为空/"0"）或加载失败时走全量。
+    // ★ 注意：调用方（network_services）在拉取前会 snapshot_clear() 清空快照，
+    //   所以这里必须走全量（syncTag=0）重建，不能用增量——增量只返回变更条目，
+    //   直接替换快照会导致数据丢失（实测只剩 3 条变更而非 100+ 全量）。
+    //   增量合并是后续优化，需要配套的 merge 逻辑。
     char sync_tag[32] = "0";
-    if (xiaomi_note_load_sync_tag(sync_tag, sizeof(sync_tag)) && sync_tag[0] != '\0') {
-        ESP_LOGI(TAG, "noteapi fetch: incremental sync from syncTag=%s", sync_tag);
-    } else {
-        snprintf(sync_tag, sizeof(sync_tag), "0");
-        ESP_LOGI(TAG, "noteapi fetch: full sync (no saved syncTag)");
-    }
+    ESP_LOGI(TAG, "noteapi fetch: full sync (syncTag=0)");
 
     size_t total_count = 0;
 
