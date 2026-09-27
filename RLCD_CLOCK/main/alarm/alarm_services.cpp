@@ -381,7 +381,13 @@ void run_todo_reminder_ring(const char *id, const char *subject)
     // ★ 中文 TTS 播报（2026-09-27）：从 SD 卡加载语音数据到 PSRAM，
     //   3.8MB voice_data_xiaoxin.dat 塞不进 app 分区，但 PSRAM 有 6MB+ 空闲。
     ESP_LOGI(TAG, "todo reminder alert: %s", subject);
-    (void)play_chime_sound_blocking(kAlarmSoundIndex, alarm_stop_callback);
+    // 提醒提示音：响度拉满（无视用户音量设置），只响一次
+    {
+        const int saved_vol = chime_runtime_volume_percent();
+        apply_codec_volume_direct(100);
+        (void)play_chime_sound_blocking(kAlarmSoundIndex, alarm_stop_callback);
+        apply_codec_volume_direct(saved_vol);
+    }
 }
 
 void run_alarm_ring()
