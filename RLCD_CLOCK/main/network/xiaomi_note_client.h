@@ -50,6 +50,21 @@ bool xiaomi_note_fetch_content(const char *note_id,
                                char *content_buf, size_t buf_size,
                                const XiaomiNoteContentCredential *cred);
 
+// 路径常量（供 MCP handler 构建 create 请求）
+extern const char *const kNoteApiBasePath;
+extern const char *const kTodoApiPath;
+
+// 通用 noteapi POST（供 MCP handler 的 create_todo/create_note 使用）。
+// 参数与 noteapi_post 一致：extra_keys/values 会被 AES 加密后放入表单。
+size_t noteapi_post_public(const XiaomiNoteContentCredential *cred,
+                    const char *path,
+                    const char **extra_keys, const char **extra_values,
+                    size_t extra_count,
+                    uint32_t request_count,
+                    char *resp_buf, size_t resp_buf_size);
+
+// 请求序号生成器（每次调用递增）
+
 // 更新一条待办（POST records/{id}/update）。
 //
 // ★ 契约（实测，见 noteapi_pc.py）：

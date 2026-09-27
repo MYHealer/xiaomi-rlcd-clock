@@ -25,6 +25,7 @@
 #include "saved_config_loader_internal.h"
 #include "wifi_radio_services_internal.h"
 #include "xiaomi_note_state.h"
+#include "xiaozhi_mcp.h"
 #include "xiaomi_note_selftest.h"
 #include "tf_cardInit.h"
 #include "ntp_runtime_state_internal.h"
@@ -366,6 +367,7 @@ extern "C" void app_main(void)
     }
     init_wifi();
     park_unused_audio_peripherals();
+    xiaomi_note_mcp_register();
     xiaozhi_ai_init();
     if (!initialize_app_states(kFeatureRuntimeInitializers)) {
         cleanup_failed_startup_resources();

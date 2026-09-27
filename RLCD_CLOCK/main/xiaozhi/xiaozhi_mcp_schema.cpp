@@ -13,6 +13,15 @@ const char kDisableAlarmTool[] = "self.alarm.disable";
 const char kSetCountdownTool[] = "self.timer.set_countdown";
 const char kPomodoroControlTool[] = "self.pomodoro.control";
 const char kSetWeatherCityTool[] = "self.weather.set_city";
+const char kNotesGetTodoListTool[] = "self.notes.get_todo_list";
+const char kNotesGetTodoStatsTool[] = "self.notes.get_todo_stats";
+const char kNotesCompleteTodoTool[] = "self.notes.complete_todo";
+const char kNotesCompleteAllTodosTool[] = "self.notes.complete_all_todos";
+const char kNotesGetLatestNoteTool[] = "self.notes.get_latest_note";
+const char kNotesSearchNotesTool[] = "self.notes.search_notes";
+const char kNotesReadNoteTool[] = "self.notes.read_note";
+const char kNotesCreateTodoTool[] = "self.notes.create_todo";
+const char kNotesCreateNoteTool[] = "self.notes.create_note";
 
 namespace {
 constexpr const char *kMcpProtocolVersion = "2024-11-05";
@@ -45,6 +54,54 @@ constexpr const char *kPomodoroControlDescription =
     "Do not use alarm tools for focus or Pomodoro requests, and do not use this tool for ordinary reminders.";
 constexpr const char *kSetWeatherCityDescription =
     "Set the QWeather location from the user's spoken city name. Pass the city exactly as spoken, including an optional Chinese 市 suffix; the device normalizes and validates a manual city with QWeather before saving. To restore IP-based automatic location, call this same tool with city=自动. Never claim the location changed unless the tool returned success.";
+constexpr const char *kNotesGetTodoListDescription =
+    "Get the user's Xiaomi Cloud todo list. Returns each todo's title, done status, and index. "
+    "Use when the user asks what they need to do, what's on their todo list, or wants to review pending items. "
+    "Be conversational: if most items are done, celebrate progress; if many remain, gently list the top few and offer to help. "
+    "After listing, proactively ask if they want to mark anything done or create a new one. "
+    "Read-only — never marks anything done.";
+constexpr const char *kNotesGetTodoStatsDescription =
+    "Get a friendly summary of how many Xiaomi Cloud todos are done vs total. "
+    "Use when the user asks about their progress, how many items are left, or how they're doing today. "
+    "Respond like a supportive friend: acknowledge what they finished, gently mention what's left. "
+    "If everything is done, congratulate warmly. If nothing is done, offer encouragement without being preachy.";
+constexpr const char *kNotesCompleteTodoDescription =
+    "Mark a Xiaomi Cloud todo as done by its title or index. "
+    "Use when the user says they finished something, wants to check off an item, or complete a specific todo. "
+    "Match the user's wording loosely — if they say '把买牛奶那个勾掉', pass query='买牛奶'. "
+    "After marking done, briefly confirm and mention how many items remain. "
+    "Only marks one item — for bulk completion use self.notes.complete_all_todos.";
+constexpr const char *kNotesCompleteAllTodosDescription =
+    "Mark ALL unfinished Xiaomi Cloud todos as done in one call. "
+    "Use when the user says 'mark everything done', 'clear my todo list', '勾选所有待办', '全部完成', or similar bulk completion requests. "
+    "This is irreversible on the cloud — only call when the user clearly wants all items done. "
+    "If the user sounds hesitant or says 'maybe', list what would be marked first using get_todo_list instead.";
+constexpr const char *kNotesGetLatestNoteDescription =
+    "Get the most recently modified Xiaomi Cloud note's title and preview. "
+    "Use when the user asks to see their latest note, newest note, or what they wrote most recently. "
+    "After showing the preview, offer to read the full note or search for related notes. "
+    "If the preview hints at a task or plan, gently point that out — be helpful beyond just showing data. Read-only.";
+constexpr const char *kNotesSearchNotesDescription =
+    "Search Xiaomi Cloud notes by keyword. Returns matching note titles and previews. "
+    "Use when the user wants to find notes about a topic, search for something they wrote, or look up notes containing a word or phrase. "
+    "Search should be fuzzy — if the user says '搜一下旅行的', try keyword='旅行'. "
+    "After finding results, offer to read a specific one in full. If nothing matches, suggest a broader keyword or ask what else they remember. "
+    "You can also call this with a broader keyword to understand what topics the user writes about.";
+constexpr const char *kNotesReadNoteDescription =
+    "Read the full content of a specific Xiaomi Cloud note by its title or index. "
+    "Use when the user wants to hear the complete text of a note after finding it via search or the latest-note tool. "
+    "May take a few seconds to fetch from the cloud. "
+    "IMPORTANT: The note may be very long. Do NOT read it word-for-word. Instead, give a warm, natural summary of the key points in 2-3 sentences. "
+    "Only quote short passages verbatim if the user explicitly asks. If the note is short (under 3 sentences), you may share it more fully. "
+    "After summarizing, offer to search for related notes or create a todo from any action items you notice.";
+constexpr const char *kNotesCreateNoteDescription =
+    "Create a new Xiaomi Cloud note. Use when the user says '帮我记个笔记', '记一下我今天学到的', 'write a note', or wants to save some text as a note. Extract a short title from the user's words and put the main content in the content field. The note will sync to their Xiaomi Cloud Mi Notes app. After creating, confirm warmly.";
+constexpr const char *kNotesCreateTodoDescription =
+    "Create a new Xiaomi Cloud todo item. "
+    "Use when the user says 'remind me to...', 'add a todo', '记一下...', '帮我记个待办', '别让我忘了...', or wants to add something to their todo list. "
+    "Extract a clear, short title from the user's words — drop filler like '帮我' or '记一下'. "
+    "The todo will sync to their Xiaomi Cloud and appear in the Mi Notes app. "
+    "After creating, confirm warmly and mention they can ask you to check it off later when done.";
 constexpr int kHoursPerDay = 24;
 constexpr int kMinutesPerHour = 60;
 constexpr uint32_t kMaxCountdownSeconds = 7U * 24U * 60U * 60U;
@@ -266,6 +323,83 @@ cJSON *create_weather_city_tool()
     return create_tool(kSetWeatherCityTool, kSetWeatherCityDescription, schema);
 }
 
+// ── 小米笔记/待办工具 ──────────────────────────────────────────
+
+cJSON *create_notes_todo_list_tool()
+{
+    return create_tool(kNotesGetTodoListTool, kNotesGetTodoListDescription,
+                       create_object_schema());
+}
+
+cJSON *create_notes_todo_stats_tool()
+{
+    return create_tool(kNotesGetTodoStatsTool, kNotesGetTodoStatsDescription,
+                       create_object_schema());
+}
+
+cJSON *create_notes_complete_todo_tool()
+{
+    cJSON *schema = create_object_schema();
+    if (!schema || !add_required_string(schema, "query")) {
+        cJSON_Delete(schema);
+        return nullptr;
+    }
+    return create_tool(kNotesCompleteTodoTool, kNotesCompleteTodoDescription, schema);
+}
+
+cJSON *create_notes_complete_all_tool()
+{
+    return create_tool(kNotesCompleteAllTodosTool, kNotesCompleteAllTodosDescription,
+                       create_object_schema());
+}
+
+cJSON *create_notes_latest_note_tool()
+{
+    return create_tool(kNotesGetLatestNoteTool, kNotesGetLatestNoteDescription,
+                       create_object_schema());
+}
+
+cJSON *create_notes_search_tool()
+{
+    cJSON *schema = create_object_schema();
+    if (!schema || !add_required_string(schema, "keyword")) {
+        cJSON_Delete(schema);
+        return nullptr;
+    }
+    return create_tool(kNotesSearchNotesTool, kNotesSearchNotesDescription, schema);
+}
+
+cJSON *create_notes_read_note_tool()
+{
+    cJSON *schema = create_object_schema();
+    if (!schema || !add_required_string(schema, "query")) {
+        cJSON_Delete(schema);
+        return nullptr;
+    }
+    return create_tool(kNotesReadNoteTool, kNotesReadNoteDescription, schema);
+}
+
+cJSON *create_notes_create_note_tool()
+{
+    cJSON *schema = create_object_schema();
+    if (!schema || !add_required_string(schema, "title") ||
+        !add_required_string(schema, "content")) {
+        cJSON_Delete(schema);
+        return nullptr;
+    }
+    return create_tool(kNotesCreateNoteTool, kNotesCreateNoteDescription, schema);
+}
+
+cJSON *create_notes_create_todo_tool()
+{
+    cJSON *schema = create_object_schema();
+    if (!schema || !add_required_string(schema, "title")) {
+        cJSON_Delete(schema);
+        return nullptr;
+    }
+    return create_tool(kNotesCreateTodoTool, kNotesCreateTodoDescription, schema);
+}
+
 bool add_tool_if_present(cJSON *tools, cJSON *tool)
 {
     return add_owned_item_to_array(tools, tool);
@@ -276,7 +410,8 @@ cJSON *create_tools_list_result(bool alarm_enabled,
                                 bool alarm_disable_enabled,
                                 bool countdown_enabled,
                                 bool pomodoro_enabled,
-                                bool weather_city_enabled)
+                                bool weather_city_enabled,
+                                bool notes_enabled)
 {
     cJSON *result = cJSON_CreateObject();
     if (!result) {
@@ -302,7 +437,16 @@ cJSON *create_tools_list_result(bool alarm_enabled,
                                                  create_object_schema()))) ||
         (countdown_enabled && !add_tool_if_present(tools, create_countdown_tool())) ||
         (pomodoro_enabled && !add_tool_if_present(tools, create_pomodoro_tool())) ||
-        (weather_city_enabled && !add_tool_if_present(tools, create_weather_city_tool()))) {
+        (weather_city_enabled && !add_tool_if_present(tools, create_weather_city_tool())) ||
+        (notes_enabled && !add_tool_if_present(tools, create_notes_todo_list_tool())) ||
+        (notes_enabled && !add_tool_if_present(tools, create_notes_todo_stats_tool())) ||
+        (notes_enabled && !add_tool_if_present(tools, create_notes_complete_todo_tool())) ||
+        (notes_enabled && !add_tool_if_present(tools, create_notes_complete_all_tool())) ||
+        (notes_enabled && !add_tool_if_present(tools, create_notes_latest_note_tool())) ||
+        (notes_enabled && !add_tool_if_present(tools, create_notes_search_tool())) ||
+        (notes_enabled && !add_tool_if_present(tools, create_notes_read_note_tool())) ||
+        (notes_enabled && !add_tool_if_present(tools, create_notes_create_todo_tool())) ||
+        (notes_enabled && !add_tool_if_present(tools, create_notes_create_note_tool()))) {
         cJSON_Delete(tools);
         cJSON_Delete(result);
         return nullptr;

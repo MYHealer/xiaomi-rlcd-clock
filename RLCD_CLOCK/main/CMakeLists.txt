@@ -219,6 +219,7 @@ idf_component_register(
         "network/xiaomi_note_crypto.cpp"
         "network/xiaomi_note_state.cpp"
         "network/xiaomi_note_client.cpp"
+        "network/xiaomi_note_mcp.cpp"
         "network/xiaomi_todo_xfer.cpp"
         "network/xiaomi_note_selftest.cpp"
         "network/tf_cardInit.cpp"

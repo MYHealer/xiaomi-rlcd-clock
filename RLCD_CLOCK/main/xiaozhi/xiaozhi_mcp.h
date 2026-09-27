@@ -68,3 +68,21 @@ void xiaozhi_mcp_register_alarm_disable_handler(XiaozhiMcpAlarmDisableHandler ha
 void xiaozhi_mcp_register_countdown_handler(XiaozhiMcpCountdownHandler handler);
 void xiaozhi_mcp_register_pomodoro_handler(XiaozhiMcpPomodoroHandler handler);
 void xiaozhi_mcp_register_weather_city_handler(XiaozhiMcpWeatherCityHandler handler);
+
+// ── 小米笔记/待办工具 ──────────────────────────────────────────
+// 工具名（self.notes.*）在 xiaozhi_mcp_schema.h 中声明。
+// 通过一个统一 handler 分发，handler 内部按 tool_name 路由到具体操作。
+struct XiaozhiMcpNotesRequest {
+    const char *tool_name;   // 具体是哪个 notes 工具
+    const char *query;       // 搜索词 / 待办标题 / 笔记标题匹配
+    const char *keyword;     // 搜索关键词（search_notes）
+    const char *title;       // 新建待办标题（create_todo）
+};
+
+using XiaozhiMcpNotesHandler = bool (*)(const XiaozhiMcpNotesRequest &request,
+                                        char *result,
+                                        size_t result_len);
+void xiaozhi_mcp_register_notes_handler(XiaozhiMcpNotesHandler handler);
+
+// 由 network 模块实现，在 main 初始化时调用一次注册全部 notes 工具
+void xiaomi_note_mcp_register();

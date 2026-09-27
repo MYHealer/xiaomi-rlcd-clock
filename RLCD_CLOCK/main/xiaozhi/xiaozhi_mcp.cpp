@@ -53,6 +53,7 @@ XiaozhiMcpAlarmDisableHandler s_alarm_disable_handler = nullptr;
 XiaozhiMcpCountdownHandler s_countdown_handler = nullptr;
 XiaozhiMcpPomodoroHandler s_pomodoro_handler = nullptr;
 XiaozhiMcpWeatherCityHandler s_weather_city_handler = nullptr;
+XiaozhiMcpNotesHandler s_notes_handler = nullptr;
 
 cJSON *create_tool_content(const char *text, bool is_error)
 {
@@ -275,6 +276,24 @@ cJSON *create_tool_call_result(const cJSON *params,
         }
         return result;
     }
+    // 小米笔记/待办工具统一分发
+    if (s_notes_handler && name->valuestring &&
+        strncmp(name->valuestring, "self.notes.", 11) == 0) {
+        XiaozhiMcpNotesRequest req = {};
+        req.tool_name = name->valuestring;
+        req.query = nullptr; { const cJSON *q = arguments ? cJSON_GetObjectItem(arguments, "query") : nullptr; if (q && cJSON_IsString(q)) req.query = q->valuestring; }
+        req.keyword = nullptr; { const cJSON *k = arguments ? cJSON_GetObjectItem(arguments, "keyword") : nullptr; if (k && cJSON_IsString(k)) req.keyword = k->valuestring; }
+        req.title = nullptr; { const cJSON *t = arguments ? cJSON_GetObjectItem(arguments, "title") : nullptr; if (t && cJSON_IsString(t)) req.title = t->valuestring; }
+        static char notes_result[4096];
+        notes_result[0] = ' ';
+        bool ok = s_notes_handler(req, notes_result, sizeof(notes_result));
+        cJSON *result = create_tool_content(notes_result, ok);
+        if (!result) {
+            *error_code = kJsonRpcInternalError;
+            *error_message = "notes tool failed";
+        }
+        return result;
+    }
     *error_code = kJsonRpcMethodNotFound;
     *error_message = "Unknown tool";
     return nullptr;
@@ -396,7 +415,8 @@ XiaozhiMcpMessageResult xiaozhi_mcp_handle_message(const char *message,
                                                               s_alarm_disable_handler != nullptr,
                                                               s_countdown_handler != nullptr,
                                                               s_pomodoro_handler != nullptr,
-                                                              s_weather_city_handler != nullptr);
+                                                              s_weather_city_handler != nullptr,
+                                                              s_notes_handler != nullptr);
     } else if (strcmp(method, kMcpToolsCallMethod) == 0) {
         result = create_tool_call_result(params,
                                          allow_alarm_disable,
@@ -456,6 +476,11 @@ void xiaozhi_mcp_register_countdown_handler(XiaozhiMcpCountdownHandler handler)
 void xiaozhi_mcp_register_pomodoro_handler(XiaozhiMcpPomodoroHandler handler)
 {
     s_pomodoro_handler = handler;
+}
+
+void xiaozhi_mcp_register_notes_handler(XiaozhiMcpNotesHandler handler)
+{
+    s_notes_handler = handler;
 }
 
 void xiaozhi_mcp_register_weather_city_handler(XiaozhiMcpWeatherCityHandler handler)

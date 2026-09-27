@@ -31,11 +31,12 @@
 
 using namespace xiaomi_note_crypto;
 
+const char *const kNoteApiBasePath = "/mic/note/pc/v3.1/user";
+const char *const kTodoApiPath = "/mic/todo/pc/v1/user/records";
+
 namespace {
 constexpr const char *kNoteApiHost = "noteapi.micloud.xiaomi.net";
 constexpr const char *kNoteApiIp = "220.181.52.214";
-constexpr const char *kNoteApiBasePath = "/mic/note/pc/v3.1/user";
-constexpr const char *kTodoApiPath = "/mic/todo/pc/v1/user/records";
 constexpr const char *kUserAgent =
     "APP/Xiaomi miclaw APPV/0.0.1-beta.114+a3e3203f "
     "Chrome/144.0.7559.111";
@@ -136,7 +137,7 @@ size_t build_cookies(const NoteApiCredentials *cred,
 //   写回用独立计数器时首次即 _count=1，服务端判为重放并恒返回
 //   {"code":-1,"reason":"服务维护中,请等待","retriable":true}；
 //   而 Python 侧同 eTag、同路径写回 code=0 成功 —— 差异仅在序号连续性。
-static uint32_t s_noteapi_request_seq = 0;
+uint32_t s_noteapi_request_seq = 0;
 
 uint32_t noteapi_next_request_seq()
 {
@@ -1264,6 +1265,18 @@ void save_sync_tag_from_response(const cJSON *root)
 }
 
 } // namespace
+
+// 供 xiaomi_note_mcp.cpp 使用的公开包装（内部实现在匿名 namespace 中）
+size_t noteapi_post_public(const XiaomiNoteContentCredential *cred,
+                           const char *path,
+                           const char **extra_keys, const char **extra_values,
+                           size_t extra_count,
+                           uint32_t request_count,
+                           char *resp_buf, size_t resp_buf_size)
+{
+    return noteapi_post(cred, path, extra_keys, extra_values,
+                        extra_count, request_count, resp_buf, resp_buf_size);
+}
 
 size_t xiaomi_note_fetch_entries()
 {
