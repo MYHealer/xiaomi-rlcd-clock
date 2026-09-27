@@ -485,9 +485,9 @@ bool step_exchange_token(const char *pass_token, const char *user_id,
     //   passToken; userId; cUserId; deviceId; uDevId; uLocale; pass_ua
     // ★ 同 qr_login_task 的理由：这些缓冲放 static，别压在栈上
     // passToken 最长 1023，加上其余字段需要 ~1400
-    static char cookie[1400];
-    static char swap_url[1024];
-    static char req[1024];
+    static EXT_RAM_BSS_ATTR char cookie[1400];
+    static EXT_RAM_BSS_ATTR char swap_url[1024];
+    static EXT_RAM_BSS_ATTR char req[1024];
     snprintf(cookie, sizeof(cookie),
              "passToken=%s; userId=%s; cUserId=%s; deviceId=%s; "
              "uDevId=%s; uLocale=zh_CN; pass_ua=pc",
@@ -680,13 +680,13 @@ char g_save_cuid[64] = {};
 //   本文件只有一个登录任务在用，static 无重入风险。
 // ★ 这些缓冲在 qr_login_task 里以【指针】形式使用，sizeof(指针) 恒为 4，
 //   所以传递长度时必须用这里的常量，绝不能写 sizeof(var)。
-static char s_pass_token[1024];
-static char s_scan_ssec[256];
+static EXT_RAM_BSS_ATTR char s_pass_token[1024];
+static EXT_RAM_BSS_ATTR char s_scan_ssec[256];
 static char s_user_id[32];
-static char s_location[1024];
+static EXT_RAM_BSS_ATTR char s_location[1024];
 static char s_cuser_id[64];
-static char s_service_token[1024];
-static char s_ssec_final[256];
+static EXT_RAM_BSS_ATTR char s_service_token[1024];
+static EXT_RAM_BSS_ATTR char s_ssec_final[256];
 static char s_cuid_final[64];
 constexpr size_t kLenPassToken = sizeof(s_pass_token);
 constexpr size_t kLenSsec = sizeof(s_scan_ssec);
@@ -879,10 +879,10 @@ void xiaomi_login_qr_save_credentials()
 // Phase1/Phase2 换新 serviceToken，免去用户每天重新扫码。
 bool xiaomi_auth_refresh()
 {
-    static char pass_token[1024];
+    static EXT_RAM_BSS_ATTR char pass_token[1024];
     static char user_id[32];
-    static char service_token[1024];
-    static char ssecurity_out[256];
+    static EXT_RAM_BSS_ATTR char service_token[1024];
+    static EXT_RAM_BSS_ATTR char ssecurity_out[256];
     static char cuser_id_out[64];
 
     memset(pass_token, 0, sizeof(pass_token));

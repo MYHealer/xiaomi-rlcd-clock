@@ -1,4 +1,5 @@
 // 小米登录页面 HTML 模板实现。
+#include <esp_attr.h>
 #include "xiaomi_login_html.h"
 
 #include <cstdio>
@@ -57,7 +58,7 @@ button:active{background:#333}
 const char *two_factor_page(const char *hint)
 {
     // hint: "短信" or "邮箱"
-    static char buf[2048];
+    static EXT_RAM_BSS_ATTR char buf[2048];
     snprintf(buf, sizeof(buf),
         R"(<!DOCTYPE html><html><head><meta charset="utf-8">)"
         R"(<meta name="viewport" content="width=device-width,initial-scale=1">)"
@@ -89,7 +90,7 @@ const char *two_factor_page(const char *hint)
 
 const char *success_page(const char *nick)
 {
-    static char buf[1024];
+    static EXT_RAM_BSS_ATTR char buf[1024];
     snprintf(buf, sizeof(buf),
         R"(<!DOCTYPE html><html><head><meta charset="utf-8">)"
         R"(<meta name="viewport" content="width=device-width,initial-scale=1">)"
@@ -112,7 +113,7 @@ const char *success_page(const char *nick)
 
 const char *error_page(const char *message)
 {
-    static char buf[1024];
+    static EXT_RAM_BSS_ATTR char buf[1024];
     snprintf(buf, sizeof(buf),
         R"(<!DOCTYPE html><html><head><meta charset="utf-8">)"
         R"(<meta name="viewport" content="width=device-width,initial-scale=1">)"

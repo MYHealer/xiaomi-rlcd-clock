@@ -12,6 +12,7 @@
 #include "xiaomi_todo_xfer.h"
 
 #include <cJSON.h>
+#include <esp_attr.h>
 #include <esp_log.h>
 
 #include <cstring>
@@ -340,7 +341,7 @@ bool handle_create_todo(const char *title, char *result, size_t result_len)
     // POST record=create_todo 的最简路径：用 noteapi_post
     const char *extra_keys[] = {"record"};
     const char *extra_values[] = {record_json};
-    static char resp_buf[4096];
+    static EXT_RAM_BSS_ATTR char resp_buf[4096];
     size_t resp_len = noteapi_post_public(&cred, kTodoApiPath,
                                    extra_keys, extra_values, 1,
                                    ++s_notes_seq,
@@ -404,7 +405,7 @@ bool handle_create_note(const char *title, const char *content,
     snprintf(path, sizeof(path), "%s/note", kNoteApiBasePath);
     const char *extra_keys[] = {"entry", "ckey"};
     const char *extra_values[] = {entry_json, "esp32-rlcd-create"};
-    static char resp_buf[4096];
+    static EXT_RAM_BSS_ATTR char resp_buf[4096];
     size_t resp_len = noteapi_post_public(&cred, path,
                                    extra_keys, extra_values, 2,
                                    ++s_notes_seq,

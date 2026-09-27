@@ -42,16 +42,33 @@ void close_websocket(WebsocketSession *session)
     if (!session) {
         return;
     }
+    // ★ 抢占式清理（2026-09-27 coredump 实锤）：lwIP sys_timeout 双重释放。
+    //   `*session = {}` 是结构体整体赋值、非原子 —— 错误路径与正常 stop
+    //   可同时通过 `if (session->socket)` 检查，两条路径都调
+    //   esp_transport_close/destroy → 传输层 PCB 被释放两次 →
+    //   lwIP timer 池 double-free → tcpip_thread 的 sys_check_timeouts() 炸。
+    //   用指针抢占（先摘再清），确保只有第一条路径真正执行清理。
+    esp_transport_handle_t socket = session->socket;
+    esp_transport_handle_t parent = session->parent;
+    if (!socket && !parent) {
+        return;  // 已被清理
+    }
+    // 抢占指针（后续调用者会看到 null，直接 return）
+    session->socket = nullptr;
+    session->parent = nullptr;
     bool release_transaction_lock = session->network_transaction_locked;
-    if (session->socket) {
+    session->network_transaction_locked = false;
+
+    if (socket) {
         if (!session->peer_disconnected) {
-            esp_transport_close(session->socket);
+            esp_transport_close(socket);
         }
-        esp_transport_destroy(session->socket);
+        esp_transport_destroy(socket);
     }
-    if (session->parent) {
-        esp_transport_destroy(session->parent);
+    if (parent) {
+        esp_transport_destroy(parent);
     }
+    // 清零其余字段（保留已抢占的 null 指针）
     *session = {};
     if (release_transaction_lock) {
         release_network_http_transaction_lock();

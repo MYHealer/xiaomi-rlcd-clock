@@ -4,6 +4,7 @@
 #include "xiaozhi_mcp_json.h"
 #include "xiaozhi_mcp_request_parser.h"
 #include "xiaozhi_mcp_schema.h"
+#include <esp_attr.h>
 #include "xiaozhi_json_owner.h"
 #include "chime_runtime_state_internal.h"
 
@@ -284,7 +285,7 @@ cJSON *create_tool_call_result(const cJSON *params,
         req.query = nullptr; { const cJSON *q = arguments ? cJSON_GetObjectItem(arguments, "query") : nullptr; if (q && cJSON_IsString(q)) req.query = q->valuestring; }
         req.keyword = nullptr; { const cJSON *k = arguments ? cJSON_GetObjectItem(arguments, "keyword") : nullptr; if (k && cJSON_IsString(k)) req.keyword = k->valuestring; }
         req.title = nullptr; { const cJSON *t = arguments ? cJSON_GetObjectItem(arguments, "title") : nullptr; if (t && cJSON_IsString(t)) req.title = t->valuestring; }
-        static char notes_result[4096];
+        static EXT_RAM_BSS_ATTR char notes_result[4096];
         notes_result[0] = ' ';
         bool ok = s_notes_handler(req, notes_result, sizeof(notes_result));
         cJSON *result = create_tool_content(notes_result, ok);
