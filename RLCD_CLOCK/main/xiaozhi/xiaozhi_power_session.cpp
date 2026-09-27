@@ -61,6 +61,15 @@ bool xiaozhi_power_session_keepalive_active()
 
 bool xiaozhi_power_session_task_start_blocked()
 {
+    // MiPlay/airkan 常驻发现服务在 Wi-Fi 连接后永久持有 network awake lock
+    // （防射频关断，wifi_portal.cpp:1309-1311 + airkan_remote_start）。
+    // 若继续用 network_awake_lock_active() 作门禁，该锁永远不为零 →
+    // xiaozhi_ai 任务永远不创建 → 小智页卡死在"小智准备中"。
+    // 常驻发现持锁是预期行为，不构成启动阻塞；小智任务会通过
+    // acquire_realtime 再取自己的锁引用并管理电源。
+    if (wifi_always_on_required()) {
+        return false;
+    }
     return network_awake_lock_active();
 }
 

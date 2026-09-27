@@ -4,9 +4,12 @@
 #include "app_constexpr.h"
 #include "app_event_group.h"
 #include "app_metadata.h"
+#include "app_task_readiness.h"
+#include "chime_runtime_state.h"
 #include "daily_saying_state.h"
 #include "daily_saying_service.h"
 #include "ota_runtime_state.h"
+#include "runtime_health.h"
 
 #include "network_https_resources.h"
 #include "network_https_resources_internal.h"
@@ -30,12 +33,15 @@
 #include "ui_visible_data_sync.h" /* 活动页联网门控：active_page_allows_*_sync */
 #include "ui_work_page_catalog.h"
 #include "weather_state.h"
+#include "weather_provider.h"
+#include "qweather_timeout_ab_test.h"
 #include "weather_update.h"
 #include "xiaomi_note_client.h"
 #include "xiaomi_todo_xfer.h"
 #include "xiaomi_note_state.h"
 #include "note_persistence.h"
 #include "tf_cardInit.h"
+#include "weather_wifi_ab_test.h"
 #include "wifi_idle_stop_policy.h"
 #include "wifi_portal_state.h"
 #include "wifi_radio_services_internal.h"
@@ -45,7 +51,6 @@
 #include <esp_heap_caps.h>
 
 static constexpr uint32_t kNetworkShortRetryWaitMs = 1000;
-static constexpr uint32_t kNetworkWifiConnectTimeoutMs = 45000;
 static constexpr uint32_t kNetworkTaskStartupDelayMs = 2500;
 static constexpr time_t kBootWeatherRefreshDelaySec = 10;
 static constexpr time_t kBootSayingRefreshDelaySec = 25;
@@ -442,7 +447,66 @@ static bool execute_connected_sync_window(const NetworkSyncSchedule &schedule,
             requests.manual_weather || pages.extended_weather
                 ? WeatherUpdateScope::kFull
                 : WeatherUpdateScope::kCurrentAndAlerts;
-        WeatherUpdateResult result = perform_weather_update(scope);
+        const int64_t weather_started_us = esp_timer_get_time();
+        WeatherUpdateResult result;
+        WeatherUpdateRequestPolicy request_policy;
+        bool performance_enabled = false;
+#ifdef WEATHER_CLOCK_WIFI_AB_TEST
+        const int ab_slot = weather_wifi_ab_slot(weather_started_us);
+        if (ab_slot >= 0) {
+            performance_enabled = ab_slot % 2 != 0;
+            ESP_LOGI(TAG, "weather AB: slot=%d mode=%s", ab_slot,
+                     performance_enabled ? "NONE" : "MAX_MODEM");
+        }
+#endif
+#ifdef WEATHER_CLOCK_QWEATHER_TIMEOUT_AB_TEST
+        const bool timeout_ab_eligible =
+            weather_provider_load() == WeatherProvider::kQweather &&
+            !network_startup_pressure_window_active(startup_screen_active(),
+                                                    weather_started_us) &&
+            !schedule.ntp_due &&
+            !requests.provisioning &&
+            !requests.manual_weather;
+        const QweatherTimeoutAbDecision timeout_ab =
+            qweather_timeout_ab_decision(weather_started_us,
+                                         timeout_ab_eligible);
+        request_policy.qweather_first_request_timeout_ms =
+            timeout_ab.first_request_timeout_ms;
+        if (timeout_ab.slot >= 0) {
+            ESP_LOGI(TAG,
+                     "qweather timeout AB: slot=%d mode=%s eligible=%d cap_ms=%d",
+                     timeout_ab.slot,
+                     timeout_ab.candidate ? "CAP5" : "BASELINE",
+                     timeout_ab_eligible,
+                     timeout_ab.first_request_timeout_ms);
+        }
+#endif
+        {
+            WeatherWifiPerformanceGuard performance_guard(performance_enabled);
+            result = perform_weather_update(scope, request_policy);
+        }
+#ifdef WEATHER_CLOCK_WIFI_AB_TEST
+        if (ab_slot >= 0) {
+            weather_wifi_ab_last_slot.store(ab_slot);
+        }
+#endif
+        const int64_t weather_elapsed_ms =
+            (esp_timer_get_time() - weather_started_us) / 1000;
+#ifdef WEATHER_CLOCK_QWEATHER_TIMEOUT_AB_TEST
+        if (timeout_ab.slot >= 0) {
+            qweather_timeout_ab_last_slot.store(timeout_ab.slot);
+            ESP_LOGI(TAG,
+                     "qweather timeout AB result: slot=%d mode=%s eligible=%d elapsed_ms=%lld result=%d",
+                     timeout_ab.slot,
+                     timeout_ab.candidate ? "CAP5" : "BASELINE",
+                     timeout_ab_eligible,
+                     static_cast<long long>(weather_elapsed_ms),
+                     static_cast<int>(result));
+        }
+#endif
+        ESP_LOGI(TAG, "weather request window: elapsed_ms=%lld result=%d",
+                 static_cast<long long>(weather_elapsed_ms),
+                 static_cast<int>(result));
         if (!network_sync_continuation_allowed()) {
             return false;
         }
@@ -539,7 +603,7 @@ static bool execute_network_diagnostics_window(
         const NetworkSyncConnectionWaitResult connection_wait =
             wait_for_valid_network_sync_connection(scheduled_runtime,
                                                    requests,
-                                                   kNetworkWifiConnectTimeoutMs);
+                                                   network_sync_connection_timeout_ms(true));
         if (connection_wait == NetworkSyncConnectionWaitResult::kRuntimeChanged) {
             ESP_LOGI(TAG, "%s", kNetworkSyncContextChangedLog);
             finish_network_radio_session(awake_lock);
@@ -616,6 +680,7 @@ void network_sync_task(void *)
                  sync_runtime.boot_refresh.weather_due,
                  sync_runtime.boot_refresh.saying_due);
     }
+    regular_app_task_mark_ready(RegularAppTaskId::kNetworkSync);
 
     // Load note/todo cache from TF card before entering sync loop.
     // This lets the UI display cached data immediately on boot.
@@ -645,6 +710,8 @@ void network_sync_task(void *)
     }
 
     for (;;) {
+        runtime_health_record_current_task_stack(
+            RegularAppTaskId::kNetworkSync);
         // Consume only the edge-like state notification before reading the
         // latest runtime state. Sync request bits stay level-triggered.
         app_event_group_clear_bits(kNetworkStateChangedBit);
@@ -869,6 +936,22 @@ void network_sync_task(void *)
             continue;
         }
 
+        const bool interactive_request = requests.provisioning ||
+                                         requests.manual_ntp ||
+                                         requests.manual_weather ||
+                                         requests.manual_saying;
+        const ChimeRuntimeSnapshot chime = chime_runtime_snapshot_load();
+        const uint32_t hourly_weather_stagger_ms =
+            network_hourly_weather_stagger_delay_ms(
+                schedule.weather_due && !interactive_request,
+                chime.hourly_enabled,
+                time_valid ? local.tm_min : -1,
+                time_valid ? local.tm_sec : -1);
+        if (hourly_weather_stagger_ms > 0) {
+            wait_for_network_stagger_interrupt(hourly_weather_stagger_ms);
+            continue;
+        }
+
         const NetworkSyncAvailability current_runtime =
             capture_network_runtime_availability();
         if (network_sync_start_context_changed(runtime, current_runtime)) {
@@ -908,7 +991,8 @@ void network_sync_task(void *)
         const NetworkSyncConnectionWaitResult connection_wait =
             wait_for_valid_network_sync_connection(current_runtime,
                                                    requests,
-                                                   kNetworkWifiConnectTimeoutMs);
+                                                   network_sync_connection_timeout_ms(
+                                                       interactive_request));
         if (connection_wait == NetworkSyncConnectionWaitResult::kRuntimeChanged) {
             ESP_LOGI(TAG, "%s", kNetworkSyncContextChangedLog);
             finish_network_radio_session(awake_lock);

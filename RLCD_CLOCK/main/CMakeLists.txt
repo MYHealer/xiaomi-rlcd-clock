@@ -1,10 +1,14 @@
 # 固件主组件的源码清单和构建依赖配置。
 idf_component_register(
     SRCS
+        "network/open_meteo_client.cpp"
+        "network/open_meteo_parser.cpp"
         "ui/ui_aggregate_clock.cpp"
         "ui/ui_aggregate_clock_view.cpp"
         "core/main.cpp"
         "core/app_task_startup.cpp"
+        "core/app_task_readiness.cpp"
+        "core/runtime_health.cpp"
         "core/app_metadata.cpp"
         "core/app_event_group.cpp"
         "core/app_hardware.cpp"
@@ -14,6 +18,7 @@ idf_component_register(
         "core/ascii_text.cpp"
         "ui/ui_canvas.cpp"
         "ui/ui_bitmap.cpp"
+        "ui/packed_1bit_diff.cpp"
         "ui/ui_status_gif.cpp"
         "ui/ui_progress.cpp"
         "ui/ui_dseg_render.cpp"
@@ -115,6 +120,7 @@ idf_component_register(
         "network/ntp_services.cpp"
         "network/network_http_transaction_lock.cpp"
         "network/http_client.cpp"
+        "network/http_session_policy.cpp"
         "network/network_gzip.cpp"
         "network/network_https_resources.cpp"
         "network/network_json.cpp"
@@ -278,5 +284,26 @@ idf_component_register(
         espressif__esp_audio_effects)
 
 string(TIMESTAMP WEATHER_CLOCK_BUILD_DATE "%Y-%m-%d")
+option(WEATHER_CLOCK_WIFI_AB_TEST "Temporary 8-hour weather Wi-Fi A/B test" OFF)
+set(WEATHER_CLOCK_WIFI_AB_SLOT_MINUTES "20" CACHE STRING
+    "Weather Wi-Fi A/B slot duration in minutes")
+option(WEATHER_CLOCK_QWEATHER_TIMEOUT_AB_TEST
+    "Temporary 12-hour QWeather first-request timeout A/B test" OFF)
+set(WEATHER_CLOCK_QWEATHER_TIMEOUT_AB_SLOT_MINUTES "20" CACHE STRING
+    "QWeather timeout A/B slot duration in minutes")
+if(WEATHER_CLOCK_WIFI_AB_TEST AND WEATHER_CLOCK_QWEATHER_TIMEOUT_AB_TEST)
+    message(FATAL_ERROR
+        "Weather Wi-Fi and QWeather timeout A/B tests cannot run together")
+endif()
+if(WEATHER_CLOCK_WIFI_AB_TEST)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE
+        WEATHER_CLOCK_WIFI_AB_TEST=1
+        WEATHER_CLOCK_WIFI_AB_SLOT_MINUTES=${WEATHER_CLOCK_WIFI_AB_SLOT_MINUTES})
+endif()
+if(WEATHER_CLOCK_QWEATHER_TIMEOUT_AB_TEST)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE
+        WEATHER_CLOCK_QWEATHER_TIMEOUT_AB_TEST=1
+        WEATHER_CLOCK_QWEATHER_TIMEOUT_AB_SLOT_MINUTES=${WEATHER_CLOCK_QWEATHER_TIMEOUT_AB_SLOT_MINUTES})
+endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE WEATHER_CLOCK_BUILD_DATE="${WEATHER_CLOCK_BUILD_DATE}")
 target_compile_definitions(${COMPONENT_LIB} PRIVATE LV_LVGL_H_INCLUDE_SIMPLE=1)
