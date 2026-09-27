@@ -292,14 +292,46 @@ void schedule_alarm_save_retry(TickType_t now,
 //   到期时播放提示音 + 屏幕通知。reserved[0..3]=epoch秒(LE), reserved[4]=remindType。
 struct TodoReminderHit {
     char subject[64];
+    char id[24];
     bool found;
 };
+
+// 已触发提醒的去重表（防止同一提醒反复响）
+struct FiredReminder {
+    char id[24];
+    uint32_t fired_at;  // epoch 秒
+};
+constexpr int kMaxFiredReminders = 16;
+FiredReminder s_fired_reminders[kMaxFiredReminders] = {};
+int s_fired_count = 0;
+
+bool reminder_already_fired(const char *id)
+{
+    for (int i = 0; i < s_fired_count; i++) {
+        if (strcmp(s_fired_reminders[i].id, id) == 0) return true;
+    }
+    return false;
+}
+
+void mark_reminder_fired(const char *id)
+{
+    if (s_fired_count >= kMaxFiredReminders) {
+        // 淘汰最旧的
+        memmove(&s_fired_reminders[0], &s_fired_reminders[1],
+                sizeof(FiredReminder) * (kMaxFiredReminders - 1));
+        s_fired_count--;
+    }
+    snprintf(s_fired_reminders[s_fired_count].id,
+             sizeof(s_fired_reminders[s_fired_count].id), "%s", id);
+    s_fired_reminders[s_fired_count].fired_at = (uint32_t)time(nullptr);
+    s_fired_count++;
+}
 
 TodoReminderHit check_due_todo_reminders()
 {
     TodoReminderHit hit = {};
     const time_t now = time(nullptr);
-    if (now < 1600000000) return hit;  // 时间未同步
+    if (now < 1600000000) return hit;
 
     const XiaomiNoteSnapshot snap = xiaomi_note_snapshot_read();
     for (size_t i = 0; i < snap.count; i++) {
@@ -307,30 +339,35 @@ TodoReminderHit check_due_todo_reminders()
         if (e.status != 0 || e.is_finish) continue;
         if (e.type != kNoteTypeTodo && e.type != kNoteTypeTodoChecklist) continue;
 
-        // reserved[0..3] = uint32 LE epoch 秒
         const uint32_t remind_sec =
             (uint32_t)e.reserved[0] |
             ((uint32_t)e.reserved[1] << 8) |
             ((uint32_t)e.reserved[2] << 16) |
             ((uint32_t)e.reserved[3] << 24);
         if (remind_sec == 0 || e.reserved[4] == 0) continue;
+        if (reminder_already_fired(e.id)) continue;
 
-        // 到期窗口：remind_time <= now < remind_time + 60s（避免重复触发）
-        if ((uint32_t)now >= remind_sec && (uint32_t)now < remind_sec + 60) {
-            snprintf(hit.subject, sizeof(hit.subject), "%s", e.subject);
+        // 到点即触发一次；超过 1 小时的过期提醒跳过（避免开机堆积连响）
+        if ((uint32_t)now >= remind_sec && (uint32_t)now < remind_sec + 3600) {
+            // 待办 subject 可能为空，标题在 plainText/snippet 里
+            const char *title = e.subject[0] ? e.subject : e.snippet;
+            strncpy(hit.subject, title, sizeof(hit.subject) - 1);
+            hit.subject[sizeof(hit.subject) - 1] = ' ';
+            snprintf(hit.id, sizeof(hit.id), "%s", e.id);
             hit.found = true;
-            ESP_LOGI(TAG, "todo reminder due: %s", e.subject);
+            ESP_LOGI(TAG, "todo reminder due: %s (remind=%u now=%u)",
+                     e.subject, (unsigned)remind_sec, (unsigned)now);
             break;
         }
     }
     return hit;
 }
 
-void run_todo_reminder_ring(const char *subject)
+void run_todo_reminder_ring(const char *id, const char *subject)
 {
     ESP_LOGI(TAG, "todo reminder ringing: %s", subject);
+    mark_reminder_fired(id);
     wait_for_xiaozhi_audio_release();
-    // 播放提示音（复用闹钟音色）
     (void)play_chime_sound_blocking(kAlarmSoundIndex, alarm_stop_callback);
     notify_ui_task();
 }
@@ -500,7 +537,7 @@ void alarm_task(void *)
         {
             TodoReminderHit hit = check_due_todo_reminders();
             if (hit.found) {
-                run_todo_reminder_ring(hit.subject);
+                run_todo_reminder_ring(hit.id, hit.subject);
             }
         }
         AlarmSnapshot snapshot = {};
