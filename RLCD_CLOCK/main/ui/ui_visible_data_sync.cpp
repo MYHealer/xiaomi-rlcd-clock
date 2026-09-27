@@ -85,8 +85,10 @@ bool active_page_allows_saying_sync(void)
 
 bool active_page_allows_notes_sync(void)
 {
-    if (casting_session_active()) return false;
-    return (active_page_network_need_load() & kActivePageNeedNotes) != 0;
+    // 只有歌词/投屏页（MiPlay player）才让步：进入该页立即取消同步，
+    // 释放内部 RAM 给音频+显示。其余所有页面（含时钟/天气/设置/笔记/待办）
+    // 都放行 60s 周期增量同步。
+    return !casting_session_active();
 }
 
 namespace {

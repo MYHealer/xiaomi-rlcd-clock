@@ -750,7 +750,8 @@ void network_sync_task(void *)
         //   原先「即使用户不在待办页也拉」—— 但那意味着看音乐页时也每 60s
         //   跑一条笔记 HTTPS。内部 RAM 谷值仅 ~4KB 时这条 TLS 会抢 DMA 内存，
         //   触发 AES 描述符分配失败 → 笔记/歌词 HTTPS 静默失败 → 无声+无歌词。
-        //   现在改为：只有用户真的停在笔记/待办页才周期拉取；离开该页即停。
+        //   非歌词页（时钟/天气/设置/笔记/待办等）一律 60s 增量拉取；
+        //   只有歌词/投屏页才让步（释放内部 RAM 给音频+显示）。
         //   用户手动触发的同步（kVisibleXiaomiNotesSyncBit 由 UI/设置置位）
         //   走另一条路径，不受影响。
         {
@@ -760,11 +761,12 @@ void network_sync_task(void *)
                 // 首次：boot 同步已由 main.cpp 触发，安排下一次 60 秒后
                 s_next_notes_periodic_sync = now_tick + pdMS_TO_TICKS(60000);
             }
-            const bool notes_page_visible = active_page_allows_notes_sync();
-            if (!notes_page_visible) {
-                // 不在笔记/待办页：把下一次同步推后，避免离开一段时间后
-                // 一回到该页就立刻全量拉取（那时内部 RAM 已被投屏吃紧）。
+            const bool notes_sync_allowed = active_page_allows_notes_sync();
+            if (!notes_sync_allowed) {
+                // 歌词/投屏页：立即让步——推后计时并清掉待执行的同步请求，
+                // 进入该页瞬间取消任何排队中的笔记同步。
                 s_next_notes_periodic_sync = now_tick + pdMS_TO_TICKS(60000);
+                app_event_group_clear_bits(kVisibleXiaomiNotesSyncBit);
             } else if (!runtime.low_battery_mode && !runtime.offline_mode &&
                        xiaomi_note_credentials_configured() &&
                        (int32_t)(now_tick - s_next_notes_periodic_sync) >= 0) {
