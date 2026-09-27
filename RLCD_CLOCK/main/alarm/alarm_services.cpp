@@ -495,11 +495,20 @@ void alarm_task(void *)
             s_auto_disable_save_pending.load(std::memory_order_acquire);
         const bool deferred_save_pending =
             save_retry_pending || auto_disable_save_pending;
+        // ★ 待办提醒检测必须在 alarm 早退之前——闹钟未启用时
+        //   任务会 portMAX_DELAY 永睡，走不到底部的检测代码。
+        {
+            TodoReminderHit hit = check_due_todo_reminders();
+            if (hit.found) {
+                run_todo_reminder_ring(hit.subject);
+            }
+        }
         AlarmSnapshot snapshot = {};
         alarm_get_snapshot(&snapshot);
         if (!snapshot.enabled) {
             if (!deferred_save_pending) {
-                ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+                // 不用 portMAX_DELAY：30s 醒一次检查待办提醒
+                ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(30000));
                 continue;
             }
         }
@@ -578,13 +587,6 @@ void alarm_task(void *)
         deferred_save_failures = 0;
         deferred_save_retry_at = 0;
         deferred_save_retry_scheduled = false;
-        // 待办提醒检测：每次循环检查到期待办
-        {
-            TodoReminderHit hit = check_due_todo_reminders();
-            if (hit.found) {
-                run_todo_reminder_ring(hit.subject);
-            }
-        }
         ulTaskNotifyTake(pdTRUE, alarm_wait_ticks);
     }
 }
