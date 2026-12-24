@@ -43,12 +43,14 @@ jobs:
           curl -fsSL --retry 3 \
             "https://codeload.github.com/MYHealer/airkan-sdk/tar.gz/refs/heads/master" \
             -o airkan-sdk.tar.gz
-          mkdir -p components/airkan
+          # 目录名必须为 airkan-sdk —— IDF 以目录名作组件名,
+          # main/CMakeLists.txt 的 REQUIRES airkan-sdk 依赖这个名字。
+          mkdir -p components/airkan-sdk
           tar -xzf airkan-sdk.tar.gz \
-            -C components/airkan --strip-components=1
+            -C components/airkan-sdk --strip-components=1
           rm -f airkan-sdk.tar.gz
-          test -s components/airkan/CMakeLists.txt
-          echo "airkan SDK 已就位: components/airkan"
+          test -s components/airkan-sdk/CMakeLists.txt
+          echo "airkan SDK 已就位: components/airkan-sdk"
 
       - name: 编译固件
         uses: espressif/esp-idf-ci-action@v1

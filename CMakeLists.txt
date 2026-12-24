@@ -8,7 +8,7 @@ set(PROJECT_VER "v1.7.1")
 #   GitHub Actions 云构建会自动下载 SDK 并指向检出目录。
 set(AIRKAN_SDK_DIR "$ENV{AIRKAN_SDK_DIR}")
 if(NOT AIRKAN_SDK_DIR)
-    set(AIRKAN_SDK_DIR "${CMAKE_CURRENT_LIST_DIR}/components/airkan")
+    set(AIRKAN_SDK_DIR "${CMAKE_CURRENT_LIST_DIR}/components/airkan-sdk")
 endif()
 set(EXTRA_COMPONENT_DIRS
     components/ExternLib/SensorLib
