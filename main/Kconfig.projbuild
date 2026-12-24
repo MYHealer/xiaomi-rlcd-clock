@@ -1,0 +1,25 @@
+menu "Xiaozhi AI"
+
+config XIAOZHI_AI_OTA_URL
+    string "Xiaozhi activation URL"
+    default "https://api.tenclass.net/xiaozhi/ota/"
+    help
+        Official XiaoZhi activation endpoint. The weather-clock OTA service is not affected.
+
+endmenu
+
+menu "UI 性能诊断"
+
+config UI_PAGE_PERF_PROBE
+    bool "笔记/待办页构建耗时埋点"
+    default n
+    help
+        打开后，小米便签页与待办页每次重建卡片时会打印 [perf] 分段耗时
+        （snapshot / sort / cards / styles）。
+
+        ★ 默认必须关闭。设备装了 UDP 日志钩子（udp_log_hook），
+        PC 端握手后每条 ESP_LOG 都会在打印线程里多做一次 sendto()；
+        页面重建期间日志量放大，会把 UI 线程拖慢，影响【所有】界面。
+        只在专门测性能时打开。
+
+endmenu

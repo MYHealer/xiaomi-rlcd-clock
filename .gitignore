@@ -1,0 +1,49 @@
+# ESP-IDF 构建产物
+build/
+sdkconfig
+sdkconfig.old
+
+# ESP-IDF Component Manager 自动下载的依赖（由 main/idf_component.yml 还原）
+managed_components/
+
+# 崩溃转储：含设备内存快照（WiFi 凭据 / 账号 token），禁止提交
+coredump.bin
+coredump*.bin
+crash_now.bin
+
+# ══════════════════════════════════════════════════════════════
+# ★ 凭据类资产（2026-09-17 补充）
+#
+# 下列文件含【明文】小米账号凭据，其中 `ssecurity` 是小米笔记 E2EE 的
+# 主密钥（长期有效，可解密全部笔记）—— 比单个 session token 严重一个量级。
+#
+# ⚠ 靠 grep 扫明文【不可靠】：NVS 二进制备份里凭据按页打包，grep 命不中，
+#   但烧回设备照样能读出。必须按【文件来源】排除，不能靠内容扫描。
+# ══════════════════════════════════════════════════════════════
+
+# NVS 转储 / 备份（serviceToken + ssecurity + cuid 明文）
+tools/nvsprobe/
+tools/backup/
+
+# 抓包还原的请求样本（serviceToken + cUserId 明文）
+_ref_*.txt
+_phaseC.txt
+
+# 运行日志：可能含 token_len / cookie 片段
+*.log
+
+# 编译与工具产物
+*.o
+*.a
+*.elf
+*.bin
+*.map
+*.pyc
+__pycache__/
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db

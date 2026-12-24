@@ -1,0 +1,128 @@
+name: ESP32-S3 测试版固件构建
+
+# 测试版云构建：只编译 + 上传 artifact，不发布 Release / 不碰 OTA。
+# 触发：push 到 test/** 分支、PR 到 main、或手动 workflow_dispatch。
+
+on:
+  push:
+    branches:
+      - test/**
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rlcd-test-firmware-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # 本项目实测 ESP-IDF v5.5.x；v5.5.7 为 5.5 分支最新 bugfix
+  IDF_TARGET: esp32s3
+
+jobs:
+  build:
+    name: ESP32-S3 反射屏时钟固件
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+
+      - name: 拉取 airkan 遥控协议 SDK
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 \
+            "https://codeload.github.com/MYHealer/airkan-sdk/tar.gz/refs/heads/master" \
+            -o /tmp/airkan-sdk.tar.gz
+          mkdir -p "$RUNNER_TEMP/airkan-sdk"
+          tar -xzf /tmp/airkan-sdk.tar.gz \
+            -C "$RUNNER_TEMP/airkan-sdk" --strip-components=1
+          echo "AIRKAN_SDK_DIR=$RUNNER_TEMP/airkan-sdk" >> "$GITHUB_ENV"
+          ls "$RUNNER_TEMP/airkan-sdk"
+
+      - name: 编译固件
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: v5.5.7
+          target: esp32s3
+          path: .
+          command: >-
+            set -euo pipefail;
+            idf.py build;
+            cd build;
+            esptool.py --chip esp32s3 merge_bin -o "weather_clock_merged.bin" @flash_args
+
+      - name: 校验构建产物
+        working-directory: build
+        run: |
+          set -euo pipefail
+          test -s weather_clock.bin
+          test -s bootloader/bootloader.bin
+          test -s partition_table/partition-table.bin
+          test -s flash_args
+          test -s flasher_args.json
+          test -s weather_clock_merged.bin
+          echo "--- 固件大小 ---"
+          ls -lh weather_clock.bin weather_clock_merged.bin
+          cat flash_args
+
+      - name: 记录版本信息
+        id: record
+        run: |
+          set -euo pipefail
+          ver="$(sed -n 's/.*PROJECT_VER "\(v[^"]*\)".*/\1/p' CMakeLists.txt | head -n 1)"
+          echo "PROJECT_VER=$ver" >> "$GITHUB_OUTPUT"
+          echo "ESP-IDF: v5.5.7 / target: esp32s3"
+          echo "提交: $(git rev-parse HEAD)"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xiaomi-rlcd-clock-test-${{ steps.record.outputs.PROJECT_VER || 'dev' }}
+          if-no-files-found: error
+          retention-days: 30
+          path: |
+            build/weather_clock.bin
+            build/bootloader/bootloader.bin
+            build/partition_table/partition-table.bin
+            build/ota_data_initial.bin
+            build/srmodels/srmodels.bin
+            build/flash_args
+            build/flasher_args.json
+            build/weather_clock_merged.bin
+
+      - name: 生成烧录说明
+        run: |
+          set -euo pipefail
+          cat > burn-instructions.md <<'EOF'
+          # xiaomi-rlcd-clock 测试版固件烧录说明
+
+          ## 烧录纪律（重要）
+          测新固件只烧 **app 分区**，保留 WiFi 配置与小米账号凭据：
+          ```bash
+          esptool --chip esp32s3 -p COM38 -b 460800 write_flash 0x20000 weather_clock.bin
+          ```
+
+          ## 全量烧录（首次或分区表有变更时）
+          ```bash
+          esptool --chip esp32s3 -p COM38 -b 460800 \
+            --before default_reset --after hard_reset \
+            write_flash 0x0 weather_clock_merged.bin
+          ```
+          > 全量烧录会清空 NVS，需重新配网 + 扫码登录。
+
+          ## 分区烧录地址
+          见 artifact 内 `flash_args` 与 `flasher_args.json`。
+          EOF
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: burn-instructions
+          path: burn-instructions.md
+          retention-days: 30
