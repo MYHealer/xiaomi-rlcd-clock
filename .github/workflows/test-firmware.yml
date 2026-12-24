@@ -36,16 +36,19 @@ jobs:
           persist-credentials: false
 
       - name: 拉取 airkan 遥控协议 SDK
+        # espressif/esp-idf-ci-action 在 Docker 容器内运行, 不继承 runner 的
+        # GITHUB_ENV, 因此必须把 SDK 放到仓库目录内 (容器会挂载 /app/...)
         run: |
           set -euo pipefail
           curl -fsSL --retry 3 \
             "https://codeload.github.com/MYHealer/airkan-sdk/tar.gz/refs/heads/master" \
-            -o /tmp/airkan-sdk.tar.gz
-          mkdir -p "$RUNNER_TEMP/airkan-sdk"
-          tar -xzf /tmp/airkan-sdk.tar.gz \
-            -C "$RUNNER_TEMP/airkan-sdk" --strip-components=1
-          echo "AIRKAN_SDK_DIR=$RUNNER_TEMP/airkan-sdk" >> "$GITHUB_ENV"
-          ls "$RUNNER_TEMP/airkan-sdk"
+            -o airkan-sdk.tar.gz
+          mkdir -p components/airkan
+          tar -xzf airkan-sdk.tar.gz \
+            -C components/airkan --strip-components=1
+          rm -f airkan-sdk.tar.gz
+          test -s components/airkan/CMakeLists.txt
+          echo "airkan SDK 已就位: components/airkan"
 
       - name: 编译固件
         uses: espressif/esp-idf-ci-action@v1
