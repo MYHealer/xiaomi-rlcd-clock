@@ -747,7 +747,8 @@ void ui_task(void *)
                             active_page,
                             current_status_snapshot,
                             battery.low_battery_mode,
-                            setup_active);
+                            setup_active,
+                            alert_visible);
                     }
                     last_status_update = tick_now;
                     last_status_snapshot = current_status_snapshot;
