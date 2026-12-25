@@ -63,6 +63,9 @@ CONFIG_LV_INDEV_DEF_READ_PERIOD=50
 CONFIG_LV_TXT_BREAK_CHARS=" ,.;:-_)}"
 CONFIG_LV_BUILD_EXAMPLES=n
 CONFIG_LV_USE_SNAPSHOT=n
+# 小米扫码登录页 (ui_xiaomi_login_qr.cpp) 使用 LVGL qrcode 控件。
+# 本地 sdkconfig 里此前已开启, 但 defaults 未写入 → 云构建缺此页符号。
+CONFIG_LV_USE_QRCODE=y
 
 # MiPlay 遥控接收端：设备发现需要 mDNS 组件（不是 lwip 的 DNS 查询功能）。
 CONFIG_MDNS_ENABLED=y
