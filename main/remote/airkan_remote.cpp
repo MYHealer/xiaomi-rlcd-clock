@@ -16,6 +16,7 @@
 #include "active_work_page_state.h"
 #include "active_work_page_state_internal.h"
 #include "airkan.h"
+#include "airkan_platform.h"
 #include "atomic_ownership_gate.h"
 #include "audio_services.h"
 #include "chime_runtime_state.h"
