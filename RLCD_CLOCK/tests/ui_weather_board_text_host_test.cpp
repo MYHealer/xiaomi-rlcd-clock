@@ -1,5 +1,7 @@
-// 验证天气看板日期、温度范围和多预警文本的既有格式规则。
+// 验证天气看板日期、温度范围、AQI 短状态和多预警文本的既有格式规则。
 #include "ui_weather_board_text.h"
+#include "weather_advice.h"
+#include "weather_provider.h"
 
 #include <assert.h>
 #include <stdlib.h>
@@ -25,7 +27,7 @@ int main()
     format_forecast_temp_range(day, out, sizeof(out));
     assert(strcmp(out, "17/26") == 0);
     format_today_range(day, out, sizeof(out));
-    assert(strcmp(out, "今日 17/26C") == 0);
+    assert(strcmp(out, "今日 17/26 C") == 0);
 
     strcpy(day.date, "invalid");
     day.temp_min[0] = '\0';
@@ -61,6 +63,55 @@ int main()
     strcpy(air.category, "优");
     format_weather_board_air_line(air, out, sizeof(out));
     assert(strcmp(out, "AQI 42 优") == 0);
+
+    format_weather_board_air_category("优", out, sizeof(out));
+    assert(strcmp(out, "优") == 0);
+    format_weather_board_air_category("良", out, sizeof(out));
+    assert(strcmp(out, "良") == 0);
+    format_weather_board_air_category("轻度污染", out, sizeof(out));
+    assert(strcmp(out, "轻度") == 0);
+    format_weather_board_air_category("中度污染", out, sizeof(out));
+    assert(strcmp(out, "中度") == 0);
+    format_weather_board_air_category("重度污染", out, sizeof(out));
+    assert(strcmp(out, "重度") == 0);
+    format_weather_board_air_category("严重污染", out, sizeof(out));
+    assert(strcmp(out, "严重") == 0);
+    format_weather_board_air_category("轻度", out, sizeof(out));
+    assert(strcmp(out, "轻度") == 0);
+    format_weather_board_air_category("污染", out, sizeof(out));
+    assert(strcmp(out, "污染") == 0);
+    format_weather_board_air_category("", out, sizeof(out));
+    assert(strcmp(out, kWeatherBoardDash) == 0);
+    format_weather_board_air_category(nullptr, out, sizeof(out));
+    assert(strcmp(out, kWeatherBoardDash) == 0);
+
+    strcpy(air.aqi, "80");
+    strcpy(air.category, "良");
+    format_weather_board_air_line(air, out, sizeof(out));
+    assert(strcmp(out, "AQI 80 良") == 0);
+    strcpy(air.aqi, "150");
+    strcpy(air.category, "轻度污染");
+    format_weather_board_air_line(air, out, sizeof(out));
+    assert(strcmp(out, "AQI 150 轻度") == 0);
+    strcpy(air.aqi, "175");
+    strcpy(air.category, "中度污染");
+    format_weather_board_air_line(air, out, sizeof(out));
+    assert(strcmp(out, "AQI 175 中度") == 0);
+    strcpy(air.aqi, "250");
+    strcpy(air.category, "重度污染");
+    format_weather_board_air_line(air, out, sizeof(out));
+    assert(strcmp(out, "AQI 250 重度") == 0);
+    strcpy(air.aqi, "400");
+    strcpy(air.category, "严重污染");
+    format_weather_board_air_line(air, out, sizeof(out));
+    assert(strcmp(out, "AQI 400 严重") == 0);
+    air.us_aqi=true;
+    format_weather_board_air_line(air,out,sizeof(out));
+    assert(strcmp(out,"US AQI 400")==0);
+    weather_provider_store(WeatherProvider::kOpenMeteo);
+    format_weather_board_alert_line(alert,out,sizeof(out));
+    assert(strstr(out,"不支持预警")!=nullptr);
+    weather_provider_store(WeatherProvider::kQweather);
 
     WeatherData weather = {};
     strcpy(weather.humidity, "58");
@@ -102,13 +153,19 @@ int main()
     strcpy(forecast.days[1].text,"晴");
     strcpy(forecast.days[1].temp_max,"26");
     strcpy(forecast.days[1].temp_min,"20");
-    assert(strcmp(weather_board_advice_text(forecast,today),"天气平稳，适合轻装出行。")==0);
+    assert(strcmp(weather_board_advice_text(forecast,today),
+                  weather_advice_detail::kWeatherAdviceCalm[
+                      weather_advice_detail::weather_advice_date_index("2026-07-12", 3)])==0);
     strcpy(forecast.days[1].text,"雷阵雨");
-    assert(strcmp(weather_board_advice_text(forecast,today),"今日预报有雨雪，建议带伞。")==0);
+    assert(strcmp(weather_board_advice_text(forecast,today),
+                  weather_advice_detail::kWeatherAdviceThunder[
+                      weather_advice_detail::weather_advice_date_index("2026-07-12", 3)])==0);
     today.tm_mday=13;
     assert(strcmp(weather_board_advice_text(forecast,today),kWeatherBoardAdvicePlaceholder)==0);
     today.tm_mday=11;
-    assert(strcmp(weather_board_advice_text(forecast,today),"今日预报有雨雪，建议带伞。")==0);
+    assert(strcmp(weather_board_advice_text(forecast,today),
+                  weather_advice_detail::kWeatherAdviceLightRain[
+                      weather_advice_detail::weather_advice_date_index("2026-07-11", 2)])==0);
     today.tm_year=70;
     assert(strcmp(weather_board_advice_text(forecast,today),kWeatherBoardAdvicePlaceholder)==0);
 
@@ -117,6 +174,7 @@ int main()
     format_forecast_temp_range(day, nullptr, 0);
     format_weather_board_alert_line(alert, nullptr, 0);
     format_weather_board_air_line(air, nullptr, 0);
+    format_weather_board_air_category("轻度污染", nullptr, 0);
     format_weather_board_humidity_line(weather, &day, nullptr, 0);
     format_weather_board_wind_line(&day, nullptr, 0);
     format_weather_board_sunrise_line(&day, nullptr, 0);

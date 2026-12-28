@@ -44,6 +44,7 @@
 #include "ui_work_page_catalog.h"
 #include "ui_work_page_update.h"
 #include "ui_xiaomi_notes.h"
+#include "ui_work_status.h"
 #include "weather_state.h"
 #include "wifi_radio_state.h"
 #include "xiaozhi_ai.h"
@@ -361,11 +362,9 @@ void ui_task(void *)
                 low_mode_visible = battery.low_battery_mode;
                 apply_clock_mode_visibility(runtime_surfaces.setup_portal_active,
                                             battery.low_battery_mode);
-                update_alert_pill(false,
-                                  0,
-                                  current_status_snapshot,
-                                  battery.low_battery_mode,
-                                  runtime_surfaces.setup_portal_active);
+                hide_work_page_status_alerts(current_status_snapshot,
+                                             battery.low_battery_mode,
+                                             runtime_surfaces.setup_portal_active);
                 alert_visible = false;
                 alert_index = -1;
                 status_due = true;
@@ -727,11 +726,9 @@ void ui_task(void *)
                     sensor_status_due = true;
                     invalidate_clock_time_draw_cache();
                     invalidate_clock_second_progress_draw_cache();
-                    update_alert_pill(false,
-                                      0,
-                                      current_status_snapshot,
-                                      battery.low_battery_mode,
-                                      setup_active);
+                    hide_work_page_status_alerts(current_status_snapshot,
+                                                 battery.low_battery_mode,
+                                                 setup_active);
                     alert_visible = false;
                     alert_index = -1;
                     refresh_now = true;
@@ -774,7 +771,8 @@ void ui_task(void *)
                             active_page,
                             current_status_snapshot,
                             battery.low_battery_mode,
-                            setup_active);
+                            setup_active,
+                            alert_visible);
                     }
                     last_status_update = tick_now;
                     last_status_snapshot = current_status_snapshot;

@@ -10,6 +10,7 @@
 
 #include "ota_runtime_state.h"
 #include "ota_services.h"
+#include "ui_alert_flash_state.h"
 #include "ui_page_state.h"
 #include "ui_settings_content.h"
 #include "ui_settings_feedback.h"
@@ -91,6 +92,8 @@ SettingsSecondaryStateSnapshot settings_secondary_state_snapshot(
             snapshot.alarm_minute = alarm.minute;
             snapshot.xiaozhi_auto_return_enabled =
                 xiaozhi_auto_return_enabled_load();
+            snapshot.alert_flash_enabled =
+                weather_alert_flash_enabled_load();
         }
     }
     return snapshot;
@@ -232,7 +235,10 @@ lv_obj_t *build_settings_menu_label(lv_obj_t *screen,
     }
     lv_label_set_long_mode(label, LV_LABEL_LONG_CLIP);
     center_align_label(label);
-    if(column==kSettingsMenuPrimaryColumn) settings_attach_category_marker(label);
+    if (column == kSettingsMenuPrimaryColumn) {
+        settings_attach_category_marker(label);
+        settings_attach_primary_icon(label, index);
+    }
     return label;
 }
 
@@ -277,13 +283,14 @@ void build_settings_page()
     set_auxiliary_page_root(AuxiliaryPage::kSettings, screen);
     lv_obj_add_flag(screen, LV_OBJ_FLAG_HIDDEN);
 
-    make_centered_label(screen,
+    lv_obj_t *title = make_centered_label(screen,
                         24,
                         18,
                         352,
                         28,
                         "设置",
                         "settings title create failed");
+    settings_attach_title_icon(title);
     make_black_bar(screen, 24, 52, 352, 3);
 
     make_black_bar(screen, 136, 62, 2, 174);
@@ -490,11 +497,16 @@ void update_settings_switch_slot(int index,
                !navigation.page_toggle_mode &&
                !navigation.page_order_mode &&
                (index == kDisplaySettingsAlarmItem ||
-                index == kDisplaySettingsXiaozhiAutoReturnItem)) {
+                index == kDisplaySettingsXiaozhiAutoReturnItem ||
+                index == kDisplaySettingsAlertFlashItem)) {
         dot_visible = true;
-        dot_on = index == kDisplaySettingsAlarmItem
-                     ? secondary_state.alarm_enabled
-                     : secondary_state.xiaozhi_auto_return_enabled;
+        if (index == kDisplaySettingsAlarmItem) {
+            dot_on = secondary_state.alarm_enabled;
+        } else if (index == kDisplaySettingsXiaozhiAutoReturnItem) {
+            dot_on = secondary_state.xiaozhi_auto_return_enabled;
+        } else {
+            dot_on = secondary_state.alert_flash_enabled;
+        }
     }
     if (s_settings_switch_dots[index]) {
         set_obj_visible(s_settings_switch_dots[index], dot_visible);

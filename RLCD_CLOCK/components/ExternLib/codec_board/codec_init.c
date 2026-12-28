@@ -182,6 +182,8 @@ static int _i2s_init(uint8_t port, esp_codec_dev_type_t dev_type, codec_init_cfg
     //   故决定成败的是【单块能否分配 + 总块数能否排下】，不是"要多少连续内存"。
     //   实测 dma_free 常年只有 699~1059 字节、dma_largest 256~416，
     //   24KB/6KB 都远超预算；2KB 总量 + 512 单块才落在可分配区间。
+    //   （上游 v1.6.26 的 duplex 6×240 方案需单块 960B，在本机 DMA 水位下必失败，
+    //     故保留本机实测调优值，不采信上游 duplex 分档。）
     //   代价：缓冲 128ms → 10.7ms，抗抖动余量大幅减小。
     //   ⚠ 若实测出现断音，先把 dma_frame_num 提到 256（单块 1024B）——
     //     但那要求 dma_largest ≥ 1024，需先解决"启动后 DMA 空间即耗尽"的问题

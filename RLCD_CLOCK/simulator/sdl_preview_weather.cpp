@@ -3,10 +3,12 @@
 #include "sdl_preview_weather.h"
 
 #include <stdlib.h>
+#include <string.h>
 
 #include "core/app_constexpr.h"
 #include "sdl_preview_widgets.h"
 #include "ui_weather_board_layout.h"
+#include "ui_celsius_marker.h"
 
 LV_FONT_DECLARE(qweather_icons_36);
 LV_FONT_DECLARE(zh_font_16);
@@ -62,6 +64,8 @@ const char *preview_weather_icon_text(const char *code)
 
 void build_weather_board_preview_body(lv_obj_t *screen)
 {
+    const char *provider = getenv("WEATHER_CLOCK_SDL_WEATHER_PROVIDER");
+    const bool open_meteo = provider && strcmp(provider,"open_meteo")==0;
     if (!screen) {
         return;
     }
@@ -79,13 +83,14 @@ void build_weather_board_preview_body(lv_obj_t *screen)
                          kWeatherBoardCurrentTempH,
                          "26",
                          &lv_font_montserrat_48);
-    make_label_with_font(screen,
+    lv_obj_t *unit = make_label_with_font(screen,
                          kWeatherBoardCurrentUnitX,
                          kWeatherBoardCurrentUnitY,
                          kWeatherBoardCurrentUnitW,
                          kWeatherBoardCurrentUnitH,
-                         "C",
+                         " C",
                          &lv_font_montserrat_24);
+    ui_enable_celsius_marker(unit);
     lv_obj_t *icon = make_label(screen,
                                 kWeatherBoardCurrentIconX,
                                 kWeatherBoardCurrentIconY,
@@ -100,12 +105,13 @@ void build_weather_board_preview_body(lv_obj_t *screen)
                kWeatherBoardCurrentTextW,
                kWeatherBoardCurrentTextH,
                "晴");
-    make_label(screen,
+    lv_obj_t *range = make_label(screen,
                kWeatherBoardTodayRangeX,
                kWeatherBoardTodayRangeY,
                kWeatherBoardTodayRangeW,
                kWeatherBoardTodayRangeH,
-               "今日 22/29C");
+               "今日 22/29 C");
+    ui_enable_celsius_marker(range);
 
     static constexpr const char *kDays[] = {
         "周二\n23日", "周三\n24日", "周四\n25日", "周五\n26日", "周六\n27日", "周日\n28日",
@@ -170,19 +176,20 @@ void build_weather_board_preview_body(lv_obj_t *screen)
                kWeatherBoardDetailTopY,
                kWeatherBoardAirLabelW,
                kWeatherBoardDetailLabelH,
-               "AQI 42 优");
+               open_meteo ? "US AQI 42" : "AQI 42 优");
     make_label(screen,
                kWeatherBoardMiddleColumnX,
                kWeatherBoardDetailTopY,
                kWeatherBoardHumidityLabelW,
                kWeatherBoardDetailLabelH,
                "湿度 58%");
-    make_label(screen,
-               kWeatherBoardRightColumnX,
-               kWeatherBoardDetailTopY,
-               kWeatherBoardWindLabelW,
-               kWeatherBoardDetailLabelH,
-               "东北风 3级");
+    lv_obj_t *preview_wind = make_label(screen,
+                                        kWeatherBoardRightColumnX,
+                                        kWeatherBoardDetailTopY,
+                                        kWeatherBoardWindLabelW,
+                                        kWeatherBoardDetailLabelH,
+                                        "东北风 3级");
+    lv_obj_set_style_text_align(preview_wind, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     make_label(screen,
                kWeatherBoardLeftColumnX,
                kWeatherBoardDetailBottomY,
@@ -195,18 +202,19 @@ void build_weather_board_preview_body(lv_obj_t *screen)
                kWeatherBoardSunsetLabelW,
                kWeatherBoardSunLabelH,
                "日落 19:06");
-    make_label(screen,
-               kWeatherBoardRightColumnX,
-               kWeatherBoardDetailBottomY,
-               kWeatherBoardSunCountdownLabelW,
-               kWeatherBoardSunLabelH,
-               "距日落 01:05");
+    lv_obj_t *preview_countdown = make_label(screen,
+                                             kWeatherBoardRightColumnX,
+                                             kWeatherBoardDetailBottomY,
+                                             kWeatherBoardSunCountdownLabelW,
+                                             kWeatherBoardSunLabelH,
+                                             "距日落 01:05");
+    lv_obj_set_style_text_align(preview_countdown, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     make_label(screen,
                kWeatherBoardAlertX,
                kWeatherBoardAlertY,
                kWeatherBoardAlertW,
                kWeatherBoardAlertH,
-               "预警 大风蓝 / 暴雨黄 / 雷电橙");
+               open_meteo ? "Open-Meteo / CAMS：不支持预警" : "预警 大风蓝 / 暴雨黄 / 雷电橙");
     lv_obj_t *advice = make_label(screen,
                                   kWeatherBoardAdviceX,
                                   kWeatherBoardAdviceY,

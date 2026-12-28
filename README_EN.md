@@ -48,8 +48,8 @@ Core goals:
 The default order is shown below. Pages can be disabled or reordered in Settings, while the firmware always keeps at least one work page enabled.
 
 1. **Weather Clock:** time, date, current weather, alerts, local temperature and humidity, battery, and status icons.
-2. **Picture Clock:** local images, a large minute clock, and a daily saying; custom galleries support selectable rotation intervals.
-3. **Weather Board:** city weather, air quality, humidity, wind, sunrise and sunset, alerts, and multi-day forecasts.
+2. **Picture Clock:** local images, a large minute clock, and a daily saying, with an optional custom bottom caption via the asset pack; custom galleries support selectable rotation intervals.
+3. **Weather Board:** city weather, air quality, humidity, wind, sunrise and sunset, alerts, advice, and multi-day forecasts.
 4. **Temperature/Humidity Clock:** high-contrast hours, minutes and seconds, local sensor data, trends, date, and lunar date.
 5. **Calendar:** current-month calendar, lunar dates, festivals, and today highlighting; six-row months keep the current date visible.
 6. **Temperature/Humidity History:** local temperature and humidity history with trend information.
@@ -105,7 +105,7 @@ The standalone [Power Demo](docs/Power%20Demo/README.md) under `docs/Power Demo/
 
 ## Hardware and Software
 
-- Board: [Waveshare ESP32-S3-RLCD-4.2](https://www.waveshare.com/product/esp32-s3-rlcd-4.2.htm).
+- Board: [Waveshare ESP32-S3-RLCD-4.2](https://www.waveshare.com/product/esp32-s3-rlcd-4.2.htm), [ESP32-S3-RLCD-4.2B](https://www.waveshare.com/esp32-s3-rlcd-4.2b.htm).
 - MCU module: ESP32-S3-WROOM-1-N16R8 with 16MB Flash and 8MB PSRAM.
 - Display: 4.2-inch 400 × 300 RLCD.
 - Local devices: RTC, temperature/humidity sensor, battery ADC, and physical buttons.
@@ -134,9 +134,11 @@ The device reads an OTA manifest and downloads an App firmware image. When a pub
 - `weather_clock_vX.X.X.bin`: App-only image for OTA or address-specific App flashing while preserving the existing partition table and NVS.
 - `weather_clock_vX.X.X_merged.bin`: complete image containing the bootloader, partition table, OTA data, speech models, and App for recovery or partition-layout changes.
 
-OTA cannot update the partition table. When release notes require a full flash, do not use App-only OTA as a substitute. The desktop client can also write custom image resources; built-in assets remain available as a fallback when custom data is absent or invalid.
+OTA cannot update the partition table. When release notes require a full flash, do not use App-only OTA as a substitute. Devices should use `firmware/latest.json` on each repository's **main** branch and the Release attachments; lightweight tags may still point at the previous main. The desktop client can also write custom image resources; built-in assets remain available as a fallback when custom data is absent or invalid.
 
 ## Open-source Origin and Third-Party Licenses
+
+Icons in the Settings heading and the Network, Sound, Display, and System categories are adapted from [Naive Icons](https://github.com/guokaigdg/naive-icons) for the monochrome RLCD. The original icons are MIT-licensed; copyright and license terms are retained in [Third-Party Notices](THIRD_PARTY_NOTICES.md).
 
 The Xiaozhi AI page is ported and adapted from [`78/xiaozhi-esp32`](https://github.com/78/xiaozhi-esp32), using commit [`7b190b78e4f8dfef14126f6cd478c134b3cd3cd8`](https://github.com/78/xiaozhi-esp32/commit/7b190b78e4f8dfef14126f6cd478c134b3cd3cd8) as the fixed reference baseline.
 
@@ -154,6 +156,8 @@ Do not publish Wi-Fi passwords, QWeather API keys, private API Host configuratio
 ## Usage Restrictions
 
 This project is provided only for personal study, research, evaluation, and other non-commercial purposes.
+
+This project includes interface assets such as notification sounds, fonts, icons, images, and GIFs. Assets with documented licenses remain under those terms. The origin of other bundled assets has not been fully verified and may be subject to additional rights. They are not cleared for redistribution or commercial use merely because this project is open source or limited to non-commercial use. If you redistribute or use them commercially, clear the rights yourself or replace them. Images and GIFs that users write to a device themselves are the responsibility of the person who provides them.
 
 **Commercial use is strictly prohibited.**
 

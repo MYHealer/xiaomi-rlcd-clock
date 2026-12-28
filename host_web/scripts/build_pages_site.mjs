@@ -3,6 +3,7 @@ import { cp, mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildSdlPreviews } from "./build_sdl_previews.mjs";
+import { copyWebSimulator } from "./copy_web_simulator.mjs";
 
 const SOURCE_REPOSITORY = "wickenzh/ESP32-S3-RLCD-4.2";
 const SOURCE_ROOT = fileURLToPath(new URL("../", import.meta.url));
@@ -35,6 +36,21 @@ function normalizeAsset(asset) {
   return { name, sha256, size, downloadUrl };
 }
 
+function releaseNotes(release, version) {
+  const body = String(release?.body || "").trim();
+  if (body) return body;
+  const name = String(release?.name || "").trim();
+  return name && name !== version ? name : "";
+}
+
+function releaseUrl(release, version) {
+  const expectedPrefix = `https://github.com/${SOURCE_REPOSITORY}/releases`;
+  const value = String(release?.html_url || "").trim();
+  return value === expectedPrefix || value.startsWith(`${expectedPrefix}/`)
+    ? value
+    : `${expectedPrefix}/tag/${encodeURIComponent(version)}`;
+}
+
 async function fetchWithRetry(url, options, label) {
   let lastError;
   for (let attempt = 1; attempt <= 4; attempt += 1) {
@@ -65,6 +81,23 @@ async function fetchJson(url) {
   return response.json();
 }
 
+async function fetchFirmwareBuildTimes(candidates) {
+  if (!process.env.GH_API_TOKEN) return new Map();
+  const wantedVersions = new Set(candidates.map(({ version }) => version.replace(/^v/i, "").toLowerCase()));
+  const response = await fetchJson(`https://api.github.com/repos/${SOURCE_REPOSITORY}/actions/runs?event=release&per_page=100`);
+  const runs = Array.isArray(response?.workflow_runs) ? response.workflow_runs : [];
+  const firmwareRuns = runs.filter((run) => run.conclusion === "success" && run.name === "构建固件并附加到 Release");
+  const buildTimes = new Map();
+  for (const run of firmwareRuns) {
+    const version = String(run.display_title || "").trim();
+    if (!version || !wantedVersions.has(version.replace(/^v/i, "").toLowerCase()) || buildTimes.has(version) || !run.jobs_url) continue;
+    const jobs = await fetchJson(run.jobs_url);
+    const buildStep = (jobs.jobs || []).flatMap((job) => job.steps || []).find((step) => step.name === "编译并生成双固件" && step.conclusion === "success");
+    if (buildStep?.completed_at) buildTimes.set(version, buildStep.completed_at);
+  }
+  return buildTimes;
+}
+
 async function downloadVerifiedAsset(asset, destination) {
   const response = await fetchWithRetry(asset.downloadUrl, {
     headers: { "User-Agent": "weather-clock-pages-deploy" },
@@ -85,7 +118,7 @@ async function downloadVerifiedAsset(asset, destination) {
 async function copyStaticSite() {
   await rm(OUTPUT_ROOT, { recursive: true, force: true });
   await mkdir(OUTPUT_ROOT, { recursive: true });
-  for (const name of ["index.html", "app.js", "styles.css", "sw.js", "assets", "vendor", ".nojekyll"]) {
+  for (const name of ["index.html", "app.js", "simulator-ui.js", "quick-config.js", "i18n.js", "locales", "styles.css", "sw.js", "assets", "vendor", ".nojekyll"]) {
     await cp(path.join(SOURCE_ROOT, name), path.join(OUTPUT_ROOT, name), { recursive: true });
   }
   await mkdir(path.join(OUTPUT_ROOT, "firmware"), { recursive: true });
@@ -98,13 +131,15 @@ async function buildFirmwareMirror() {
     .filter((release) => !release.draft && !release.prerelease)
     .map((release) => ({
       version: String(release.tag_name || "").trim(),
-      notes: String(release.name || release.body || "").trim(),
+      notes: releaseNotes(release, String(release.tag_name || "").trim()),
+      releaseUrl: releaseUrl(release, String(release.tag_name || "").trim()),
       app: normalizeAsset(findReleaseAsset(release, false)),
       merged: normalizeAsset(findReleaseAsset(release, true))
     }))
     .filter((release) => /^v?[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?$/.test(release.version) && release.app && release.merged)
     .slice(0, releaseLimit);
   if (candidates.length === 0) throw new Error("No complete GitHub Release firmware set found");
+  const firmwareBuildTimes = await fetchFirmwareBuildTimes(candidates);
 
   const firmwareRoot = path.join(OUTPUT_ROOT, "firmware", "releases");
   await mkdir(firmwareRoot, { recursive: true });
@@ -125,6 +160,8 @@ async function buildFirmwareMirror() {
     items.push({
       version: release.version,
       notes: release.notes,
+      release_url: release.releaseUrl,
+      firmware_build_time: firmwareBuildTimes.get(release.version) || firmwareBuildTimes.get(release.version.replace(/^v/i, "")) || "",
       app: manifestAsset(release.app),
       merged: manifestAsset(release.merged)
     });
@@ -138,6 +175,7 @@ async function buildFirmwareMirror() {
 }
 
 await copyStaticSite();
+await copyWebSimulator(process.env.SIMULATOR_BUILD_DIR || path.join(SOURCE_ROOT, "simulator"), OUTPUT_ROOT);
 await buildSdlPreviews(
   process.env.SDL_PREVIEW_SOURCE || path.resolve(SOURCE_ROOT, "../assets/previews"),
   OUTPUT_ROOT

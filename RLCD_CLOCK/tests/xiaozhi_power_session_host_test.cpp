@@ -80,11 +80,6 @@ bool network_awake_lock_active()
     return s_network_lock_depth > 0;
 }
 
-bool wifi_always_on_required()
-{
-    return false;  // host 测试不模拟 MiPlay/airkan 常驻策略
-}
-
 bool set_xiaozhi_audio_high_performance(bool enabled)
 {
     if (enabled) {

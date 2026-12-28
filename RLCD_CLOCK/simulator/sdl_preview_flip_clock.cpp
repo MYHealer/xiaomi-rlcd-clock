@@ -1,5 +1,7 @@
 // 构建 SDL 温湿时钟数字牌、传感器状态和日期农历主体。
 #include "sdl_preview_flip_clock.h"
+#include "calendar_lunar.h"
+#include "ui_celsius_marker.h"
 
 #include <cstddef>
 #include <cstdio>
@@ -56,11 +58,13 @@ void build_flip_clock_preview_body(lv_obj_t *screen, const struct tm *local)
     lv_obj_set_style_radius(sensor_panel, 18, LV_PART_MAIN);
     lv_obj_set_style_clip_corner(sensor_panel, true, LV_PART_MAIN);
     lv_obj_t *temp = sdl_preview_widgets::make_label_with_font(
-        screen, 34, 204, 148, 36, "25.6C", &lv_font_montserrat_24);
+        screen, 34, 204, 148, 36, "25.6 C", &lv_font_montserrat_24);
     style_white_left_label(temp);
+    ui_enable_celsius_marker(temp);
     lv_obj_t *temp_bold = sdl_preview_widgets::make_label_with_font(
-        screen, 35, 204, 148, 36, "25.6C", &lv_font_montserrat_24);
+        screen, 35, 204, 148, 36, "25.6 C", &lv_font_montserrat_24);
     style_white_left_label(temp_bold);
+    ui_enable_celsius_marker(temp_bold);
     lv_obj_t *humi = sdl_preview_widgets::make_label_with_font(
         screen, 34, 243, 148, 36, "46%", &lv_font_montserrat_24);
     style_white_left_label(humi);
@@ -119,14 +123,19 @@ void build_flip_clock_preview_body(lv_obj_t *screen, const struct tm *local)
     lv_obj_t *day_labels[] = {day, day_bold_x, day_bold_y};
     style_white_center_labels(day_labels, sizeof(day_labels) / sizeof(day_labels[0]));
 
+    const char *subtext = "初八";
+#ifdef WEATHER_CLOCK_WEB_SIMULATOR
+    CalendarDayInfo info{};
+    subtext = calendar_day_info(*local,&info) && info.subtext[0] ? info.subtext : "--";
+#endif
     lv_obj_t *lunar = sdl_preview_widgets::make_label_with_font(
-        screen, 270, 243, 112, 42, "初八", &zh_flip_lunar_22);
+        screen, 270, 243, 112, 42, subtext, &zh_flip_lunar_22);
     lv_obj_t *lunar_bold_x = sdl_preview_widgets::make_label_with_font(
-        screen, 271, 243, 112, 42, "初八", &zh_flip_lunar_22);
+        screen, 271, 243, 112, 42, subtext, &zh_flip_lunar_22);
     lv_obj_t *lunar_bold_y = sdl_preview_widgets::make_label_with_font(
-        screen, 270, 244, 112, 42, "初八", &zh_flip_lunar_22);
+        screen, 270, 244, 112, 42, subtext, &zh_flip_lunar_22);
     lv_obj_t *lunar_bold_xy = sdl_preview_widgets::make_label_with_font(
-        screen, 271, 244, 112, 42, "初八", &zh_flip_lunar_22);
+        screen, 271, 244, 112, 42, subtext, &zh_flip_lunar_22);
     lv_obj_t *lunar_labels[] = {lunar, lunar_bold_x, lunar_bold_y, lunar_bold_xy};
     style_white_center_labels(lunar_labels, sizeof(lunar_labels) / sizeof(lunar_labels[0]));
 }
