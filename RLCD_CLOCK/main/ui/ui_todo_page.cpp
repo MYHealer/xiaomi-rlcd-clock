@@ -42,7 +42,12 @@ constexpr int kIndexW = 22;
 constexpr int kTextLineH = 17;
 constexpr int kSubjectH = kTextLineH;
 constexpr int kSnippetH = kTextLineH;
-constexpr int kDateW = 56;
+// 标题行右侧信息区各列宽度。zh_font_16 下 "MM-DD HH:MM" 实测约 76px，
+// 原先按 56px 做右对齐偏移，导致日期/提醒时刻/时钟图标三者互相压字。
+constexpr int kDateW = 120;        // 日期 "MM-DD HH:MM"（zh_font_16 下约 104px，留余量防换行）
+constexpr int kRemindTimeW = 52;   // 提醒时刻 "HH:MM"（zh_font_16 实测约 48px，40px 会折成两行）
+constexpr int kClockIconSize = 12;
+constexpr int kRightGap = 4;
 constexpr int kCardGap = 4;
 // 卡片略窄于滚动容器，两侧各留 4px 呼吸；x 取对称偏移保证水平居中。
 constexpr int kCardW = kScrollW - 8;
@@ -1314,12 +1319,30 @@ void create_todo_card(lv_obj_t *parent, const XiaomiNoteEntry *entry,
     draw_checkbox(w.card, kIndexW, inner_y, done, &box, &w.tick_a, &w.tick_b);
     w.done = done;
 
+    // 右侧信息区（日期 / 提醒时刻 / 时钟图标）在标题行从右往左排布。
+    // 先算好占用宽度，标题才能给它让位——否则长标题会压到图标上。
+    const uint32_t remind_sec =
+        (uint32_t)entry->reserved[0] |
+        ((uint32_t)entry->reserved[1] << 8) |
+        ((uint32_t)entry->reserved[2] << 16) |
+        ((uint32_t)entry->reserved[3] << 24);
+    struct tm tm_remind = {};
+    // ★ time_t 在 IDF v5 是 64 位，必须先提升再取址；直接把 uint32_t*
+    //   强转成 time_t* 会越界读 4 字节。
+    const time_t remind_time = static_cast<time_t>(remind_sec);
+    const bool has_remind = remind_sec > 0 && entry->reserved[4] > 0 &&
+                            localtime_r(&remind_time, &tm_remind) != nullptr;
+    int right_used = kDateW;
+    if (has_remind) {
+        right_used += kRemindTimeW + kClockIconSize + 2 * kRightGap;
+    }
+
     char title_buf[128];
     todo_display_title(entry, title_buf, sizeof(title_buf));
     lv_obj_t *subject = lv_label_create(w.card);
     w.subject = subject;   // 供一级 OK 时就地改色/加删除线
     lv_obj_set_pos(subject, kIndexW + kCheckW, inner_y);
-    lv_obj_set_width(subject, inner_w - kIndexW - kCheckW - kDateW - 4);
+    lv_obj_set_width(subject, inner_w - kIndexW - kCheckW - right_used - 4);
     lv_label_set_long_mode(subject, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_font(subject, &zh_font_16, 0);
     lv_obj_set_style_text_color(subject,
@@ -1330,42 +1353,41 @@ void create_todo_card(lv_obj_t *parent, const XiaomiNoteEntry *entry,
         lv_obj_set_style_text_decor(subject, LV_TEXT_DECOR_STRIKETHROUGH, 0);
     }
 
+    // 右边界统一从卡片内容区右沿往左推算，三者各占固定列宽，互不重叠。
+    // （原先日期按 56px 估宽但实际约 77px，向左压到提醒时刻；图标又和
+    //   时刻只差 2px，边框一画就贴在一起。）
+    const int right_edge = card_w - kCardPadX;
     lv_obj_t *date_label = lv_label_create(w.card);
     lv_obj_set_style_text_font(date_label, &zh_font_16, 0);
     lv_obj_set_style_text_color(date_label, lv_color_make(0x66, 0x66, 0x66), 0);
     char date_buf[32];
     format_date(date_buf, sizeof(date_buf), entry->modify_date);
     lv_label_set_text(date_label, date_buf);
-    lv_obj_align(date_label, LV_ALIGN_TOP_RIGHT, 0, inner_y);
+    lv_obj_set_width(date_label, kDateW);
+    lv_obj_set_height(date_label, kTextLineH);  // 强制单行高度，防止换行
+    lv_label_set_long_mode(date_label, LV_LABEL_LONG_DOT);
+    lv_obj_set_pos(date_label, right_edge - kDateW, inner_y);
 
-    // ★ 有提醒时间的待办：在日期下方画时钟图标 + 提醒时刻
-    {
-        const uint32_t remind_sec =
-            (uint32_t)entry->reserved[0] |
-            ((uint32_t)entry->reserved[1] << 8) |
-            ((uint32_t)entry->reserved[2] << 16) |
-            ((uint32_t)entry->reserved[3] << 24);
-        if (remind_sec > 0 && entry->reserved[4] > 0) {
-            const time_t rt = (time_t)remind_sec;
-            struct tm tm_remind = {};
-            if (localtime_r(&rt, &tm_remind)) {
-                // ★ 时钟+时间放日期同一行左侧（右对齐布局，不另起一行防截断）
-                char time_buf[8];
-                snprintf(time_buf, sizeof(time_buf), "%02d:%02d",
-                         tm_remind.tm_hour, tm_remind.tm_min);
-                // 时间文本：右对齐到日期左边
-                lv_obj_t *time_label = lv_label_create(w.card);
-                lv_label_set_text(time_label, time_buf);
-                lv_obj_set_style_text_font(time_label, &zh_font_16, 0);
-                lv_obj_set_style_text_color(time_label,
-                    lv_color_make(0xE6, 0x7E, 0x22), 0);
-                lv_obj_align(time_label, LV_ALIGN_TOP_RIGHT,
-                             -kDateW - 2, inner_y);
-                // 时钟图标：时间文本左边
-                draw_clock_icon(w.card, card_w - kCardPadX - kDateW - 52,
-                                inner_y + 2, 12);
-            }
-        }
+    if (has_remind) {
+        char time_buf[8];
+        snprintf(time_buf, sizeof(time_buf), "%02d:%02d",
+                 tm_remind.tm_hour, tm_remind.tm_min);
+        const int time_right = right_edge - kDateW - kRightGap;
+        lv_obj_t *time_label = lv_label_create(w.card);
+        lv_label_set_text(time_label, time_buf);
+        lv_obj_set_style_text_font(time_label, &zh_font_16, 0);
+        lv_obj_set_style_text_color(time_label,
+            lv_color_make(0xE6, 0x7E, 0x22), 0);
+        lv_obj_set_width(time_label, kRemindTimeW);
+        lv_obj_set_height(time_label, kTextLineH);
+        lv_label_set_long_mode(time_label, LV_LABEL_LONG_DOT);
+        lv_obj_set_style_text_align(time_label, LV_TEXT_ALIGN_RIGHT, 0);
+        lv_obj_set_pos(time_label, time_right - kRemindTimeW, inner_y);
+        // 时钟图标在时刻左侧，垂直居中于标题行。
+        draw_clock_icon(w.card,
+                        time_right - kRemindTimeW - kRightGap - kClockIconSize,
+                        inner_y + (kSubjectH - kClockIconSize) / 2,
+                        kClockIconSize);
     }
 
     inner_y += kSubjectH + 3;
@@ -1472,9 +1494,10 @@ TodoStats calc_todo_stats()
     return st;
 }
 
-// 按统计结果写 stats 标签。age_s < 0 表示不追加同步龄。
+// 按统计结果写 stats 标签。age_s 参数保留但不再显示秒数后缀。
 void refresh_stats_label(int age_s)
 {
+    (void)age_s;  // 不再显示同步秒数
     if (!s_stats_label) return;
     const TodoStats st = calc_todo_stats();
     if (st.total == 0) {
@@ -1483,20 +1506,10 @@ void refresh_stats_label(int age_s)
     }
     char stats[32];
     if (st.done > 0) {
-        if (age_s < 0) {
-            snprintf(stats, sizeof(stats), "%u/%u 完成",
-                     (unsigned)st.done, (unsigned)st.total);
-        } else {
-            snprintf(stats, sizeof(stats), "%u/%u %us",
-                     (unsigned)st.done, (unsigned)st.total, (unsigned)age_s);
-        }
+        snprintf(stats, sizeof(stats), "%u/%u 完成",
+                 (unsigned)st.done, (unsigned)st.total);
     } else {
-        if (age_s < 0) {
-            snprintf(stats, sizeof(stats), "共%u条", (unsigned)st.total);
-        } else {
-            snprintf(stats, sizeof(stats), "共%u %us",
-                     (unsigned)st.total, (unsigned)age_s);
-        }
+        snprintf(stats, sizeof(stats), "共%u条", (unsigned)st.total);
     }
     lv_label_set_text(s_stats_label, stats);
     s_last_stats_refresh_tick = xTaskGetTickCount();
@@ -2018,7 +2031,14 @@ void build_todo_page()
     lv_obj_set_scroll_dir(s_scroll, LV_DIR_NONE);
     lv_obj_add_flag(s_scroll, LV_OBJ_FLAG_HIDDEN);
 
-    show_empty_state("加载中...");
+    // ★ 本地优先：SD 卡缓存已在开机时载入快照，有数据就直接渲染，
+    //   不先摆"加载中..."——随后云端同步失败也只更新角标，不遮列表。
+    XiaomiNoteSnapshot snap = xiaomi_note_snapshot_read();
+    if (snap.count > 0) {
+        show_todo_list(false);
+    } else {
+        show_empty_state("加载中...");
+    }
 
     if (xiaomi_note_credentials_configured()) {
         app_event_group_set_bits(kVisibleXiaomiNotesSyncBit);
@@ -2092,7 +2112,8 @@ bool update_todo_page(const struct tm &local)
             if (xiaomi_note_snapshot_read().count == 0) {
                 show_empty_state("同步失败，请重试");
             } else {
-                update_stats_label("同步失败");
+                // ★ 本地优先/静默同步：有缓存时只更新角标，不遮列表。
+                update_stats_label("离线(缓存)");
             }
             break;
         default:

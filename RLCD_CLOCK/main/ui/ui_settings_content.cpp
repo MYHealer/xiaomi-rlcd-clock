@@ -1,6 +1,7 @@
 // 生成网络、声音、显示和系统设置的二级菜单动态文案。
 #include "ui_settings_content.h"
 
+#include "ai_brand.h"
 #include "app_metadata.h"
 #include "custom_assets.h"
 #include "manual_weather_city_state.h"
@@ -32,7 +33,7 @@ constexpr const char *kSettingsPageSwitchText = "页面开关";
 constexpr const char *kSettingsPageOrderText = "页面顺序";
 constexpr const char *kSettingsAlarmOffText = "闹钟 --:--";
 constexpr const char *kSettingsAlarmOnFormat = "闹钟 %02d:%02d";
-constexpr const char *kSettingsXiaozhiAutoReturnText = "小智节能";
+constexpr const char *kSettingsXiaozhiAutoReturnText = AI_BRAND_NAME "节能";
 constexpr const char *kSettingsGalleryRotationFormat = "图片切换 %s";
 constexpr const char *kSettingsOfflineFormat = "离线模式 %s";
 constexpr const char *kSettingsOfflineOnText = "开";

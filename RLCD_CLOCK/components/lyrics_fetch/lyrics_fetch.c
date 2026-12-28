@@ -7,6 +7,7 @@
 
 #include "lyrics_fetch.h"
 #include "esp_http_client.h"
+#include "esp_attr.h"
 #include "esp_log.h"
 #include "esp_tls.h"
 #include "esp_crt_bundle.h"
@@ -22,8 +23,8 @@
 
 static const char *TAG = "LYRIC";
 
-/* ── 静态数据 ── */
-static lyric_data_t     s_lyric_data;
+/* ── 静态数据（约 12KB，放 PSRAM 释放内部 SRAM）── */
+static EXT_RAM_BSS_ATTR lyric_data_t     s_lyric_data;
 static SemaphoreHandle_t s_mutex;
 
 /* ── 长驻 worker 参数 ── */
@@ -33,13 +34,13 @@ static unsigned long s_pending_song_id;
 
 /* ── klyric 逐字时间戳（扁平数组，共 ~2.5KB）── */
 #define KLYRIC_MAX_WORDS   256
-static int  s_klyric_start[KLYRIC_MAX_WORDS];   /* 每个字的绝对起始毫秒 */
-static int  s_klyric_end[KLYRIC_MAX_WORDS];     /* 每个字的绝对结束毫秒 */
+static EXT_RAM_BSS_ATTR int  s_klyric_start[KLYRIC_MAX_WORDS];   /* 每个字的绝对起始毫秒 */
+static EXT_RAM_BSS_ATTR int  s_klyric_end[KLYRIC_MAX_WORDS];     /* 每个字的绝对结束毫秒 */
 static int  s_klyric_count;                     /* 总字数 */
-static int  s_klyric_line_first[LYRIC_MAX_LINES]; /* 每行在 s_klyric_start 中的起始索引 */
-static int  s_klyric_line_time[LYRIC_MAX_LINES];  /* 每行的起始时间（ms），用于按时间匹配 */
+static EXT_RAM_BSS_ATTR int  s_klyric_line_first[LYRIC_MAX_LINES]; /* 每行在 s_klyric_start 中的起始索引 */
+static EXT_RAM_BSS_ATTR int  s_klyric_line_time[LYRIC_MAX_LINES];  /* 每行的起始时间（ms），用于按时间匹配 */
 static int  s_klyric_line_count;                 /* 有 klyric 数据的行数 */
-static int  s_lrc_to_klyric[LYRIC_MAX_LINES];   /* LRC行 → klyric行 映射，-1=无 */
+static EXT_RAM_BSS_ATTR int  s_lrc_to_klyric[LYRIC_MAX_LINES];   /* LRC行 → klyric行 映射，-1=无 */
 
 /* 任务栈静态缓冲区：
  * 24KB：HTTPS/TLS 握手调用链极深（esp-tls → mbedtls → esp_http_client），

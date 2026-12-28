@@ -14,6 +14,8 @@
 #include "ota_runtime_state.h"
 #include "runtime_health.h"
 #include "sensor_time.h"
+#include "active_work_page_state.h"
+#include "task_heartbeat.h"
 #include "task_notification_target.h"
 #include "ui_task_notify.h"
 
@@ -173,6 +175,20 @@ void housekeeping_task(void *)
             RegularAppTaskId::kHousekeeping);
         runtime_health_service_periodic();
         TickType_t now = xTaskGetTickCount();
+        {
+            // 卡死定位：每 30s 打一次健康快照 + 心跳计数。
+            // 若某计数在两次快照间停止增长，即该任务卡死点。
+            static TickType_t s_health_log_next = 0;
+            if (app_tick_deadline_reached(now, s_health_log_next)) {
+                runtime_health_log_snapshot("periodic");
+                ESP_LOGI(TAG, "heartbeat: lvgl=%u ui=%u btn=%u page=%d",
+                         static_cast<unsigned>(task_heartbeat::lvgl_count()),
+                         static_cast<unsigned>(task_heartbeat::ui_count()),
+                         static_cast<unsigned>(task_heartbeat::button_count()),
+                         active_work_page_load());
+                s_health_log_next = now + pdMS_TO_TICKS(30000);
+            }
+        }
         const uint32_t schedule_generation =
             s_housekeeping_schedule_generation.load(std::memory_order_acquire);
         bool time_valid = is_system_time_plausible();

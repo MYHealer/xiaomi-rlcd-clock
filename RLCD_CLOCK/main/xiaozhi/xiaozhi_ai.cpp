@@ -1,11 +1,13 @@
 // 复用本项目网络与电源服务对接小智官方激活和 WebSocket 会话。
 #include "xiaozhi_ai.h"
 
+#include "ai_brand.h"
 #include "app_tick_time.h"
 #include "active_work_page_state_internal.h"
 #include "app_event_group.h"
 #include "app_metadata.h"
 #include "alarm_services.h"
+#include <esp_timer.h>
 #include "audio_services.h"
 #include "network_credentials_state.h"
 #include "network_https_resources.h"
@@ -33,7 +35,14 @@
 #include "xiaozhi_voice_io_storage.h"
 #include "xiaozhi_websocket_session.h"
 #include "weather_city_mcp.h"
+#ifdef CONFIG_XIAOLING_AI_BACKEND
+#include "xiaoling_activation.h"
+#include "xiaoling_config.h"
+#include "xiaoling_protocol.h"
+#include "xiaoling_ws.h"
+#endif
 
+#include <esp_attr.h>
 #include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <esp_transport.h>
@@ -66,9 +75,13 @@ constexpr uint32_t kMcpWeatherRefreshTimeoutMs = 150000;
 constexpr uint32_t kXiaozhiTaskStackSize = 24 * 1024;
 constexpr const char *kWifiStatus = "正在连接Wi-Fi";
 constexpr const char *kReadyStatus = "等待唤醒词";
+#ifdef CONFIG_XIAOLING_AI_BACKEND
+constexpr const char *kErrorStatus = "小聆服务不可用";
+#else
 constexpr const char *kErrorStatus = "小智服务不可用";
+#endif
 constexpr const char *kNoWifiDetail = "请先在系统设置中配置 Wi-Fi";
-constexpr const char *kOfflineDetail = "离线模式下无法使用小智 AI";
+constexpr const char *kOfflineDetail = "离线模式下无法使用" AI_BRAND_NAME " AI";
 constexpr const char *kBoundDetail = "说出唤醒词即可开始对话";
 constexpr const char *kWakeWordFailureDetail = "语音监听初始化失败，请稍后重试";
 constexpr EventBits_t kAiPageActiveBit = BIT0;
@@ -77,6 +90,10 @@ constexpr EventBits_t kAiWakeBit = BIT1;
 
 StaticEventGroup_t s_event_group_storage = {};
 EventGroupHandle_t s_events = nullptr;
+#ifdef CONFIG_XIAOLING_AI_BACKEND
+// 唤醒打断/重启会话用的 JSON 暂存放 PSRAM，避免挤占内部 DMA 内存。
+EXT_RAM_BSS_ATTR char s_xiaoling_interrupt_buffer[2048] = {};
+#endif
 TaskHandle_t s_task_handle = nullptr;
 std::atomic<bool> s_task_exited{true};
 std::atomic<bool> s_alarm_suspended{false};
@@ -91,10 +108,9 @@ static_assert(pdMS_TO_TICKS(kMcpWeatherRefreshPollMs) > 0,
               "MCP weather refresh poll delay must convert to ticks");
 static_assert(kMcpWeatherRefreshTimeoutMs > kMcpWeatherRefreshPollMs,
               "MCP weather refresh timeout must exceed its poll delay");
-// The main AI task reads NVS. Flash/NVS operations temporarily disable the
-// external-memory cache, so its stack must stay in internal DRAM. Reserving it
-// statically avoids the late 24 KiB contiguous-heap allocation failure.
-StackType_t s_task_stack[kXiaozhiTaskStackSize / sizeof(StackType_t)];
+// 任务栈放进 PSRAM（EXT_RAM_BSS_ATTR）：内部 SRAM 还要留给 TLS/显示 DMA。
+// 任务内所有会写 NVS/Flash 的调用已通过 internal_stack_call() 切到内部栈执行。
+EXT_RAM_BSS_ATTR StackType_t s_task_stack[kXiaozhiTaskStackSize / sizeof(StackType_t)];
 StaticTask_t s_task_buffer;
 bool s_voice_started = false;
 XiaozhiTaskStartRetryState<TickType_t> s_task_start_retry;
@@ -142,6 +158,12 @@ void return_from_xiaozhi_to_home()
 
 bool handle_wake_interrupt(WebsocketSession &session, VoiceCodecRuntime &codec_runtime)
 {
+#ifdef CONFIG_XIAOLING_AI_BACKEND
+    bool abort_sent = xiaoling_send_abort_and_restart(&session,
+                                                      s_xiaoling_interrupt_buffer,
+                                                      sizeof(s_xiaoling_interrupt_buffer));
+    bool listen_sent = abort_sent;
+#else
     bool abort_sent = websocket_send_wake_abort(&session);
     xiaozhi_tts_playback_stop();
     abort_xiaozhi_speaker_playback();
@@ -151,6 +173,7 @@ bool handle_wake_interrupt(WebsocketSession &session, VoiceCodecRuntime &codec_r
     session.discard_tts_audio = true;
     clear_tts_timing_state(session);
     bool listen_sent = websocket_send_listen_start(&session);
+#endif
     bool wake_feedback_played = play_xiaozhi_wake_feedback();
     bool playback_restarted = xiaozhi_tts_playback_start();
     xiaozhi_voice_set_streaming(true);
@@ -173,6 +196,27 @@ bool run_voice_conversation()
     // 在小智会话期间让 RLCD 使用 512 字节分块，避免 SPI 临时缓冲分配失败。
     NetworkDisplayDmaGuard display_guard(true);
     log_voice_resources("before websocket");
+#ifdef CONFIG_XIAOLING_AI_BACKEND
+    char token[xiaoling::kTokenSize] = {};
+    const bool token_loaded = xiaoling_load_activation_token(token, sizeof(token));
+    if (!token_loaded && !xiaoling_request_token(token, sizeof(token))) {
+        ESP_LOGW(TAG, "小聆令牌获取失败: load=0 request=0");
+        xiaoling_invalidate_token();
+        return false;
+    }
+    ESP_LOGI(TAG, "小聆令牌就绪: source=%s len=%u",
+             token_loaded ? "nvs" : "request",
+             static_cast<unsigned>(strlen(token)));
+    ScopedWebsocketSession session_owner;
+    WebsocketSession &session = session_owner.get();
+    if (!xiaoling_ws_open(&session, token)) {
+        xiaoling_invalidate_token();
+        log_voice_resources("websocket failed");
+        return false;
+    }
+    // 绑定活跃会话：TTS/字幕合成事件需要回填该会话的状态机。
+    xiaoling_set_conversation_session(&session);
+#else
     char url[kXiaozhiWebsocketConfigFieldSize] = {};
     char token[kXiaozhiWebsocketConfigFieldSize] = {};
     int32_t version = 1;
@@ -185,18 +229,30 @@ bool run_voice_conversation()
         log_voice_resources("websocket failed");
         return false;
     }
+#endif
     log_voice_resources("websocket connected");
     XiaozhiVoiceIoLease buffers_lease;
     if (!buffers_lease) {
+        xiaoling_set_conversation_session(nullptr);
         return false;
     }
     XiaozhiVoiceIoBuffers *buffers = buffers_lease.get();
+#ifdef CONFIG_XIAOLING_AI_BACKEND
+    if (!xiaoling_start_voice_session(&session,
+                                      buffers->incoming,
+                                      sizeof(buffers->incoming))) {
+        buffers_lease.reset();
+        xiaoling_set_conversation_session(nullptr);
+        return false;
+    }
+#else
     if (!xiaozhi_start_voice_protocol_session(&session,
                                                buffers->incoming,
                                                sizeof(buffers->incoming))) {
         buffers_lease.reset();
         return false;
     }
+#endif
     VoiceCodecRuntime codec_runtime;
     bool ready = codec_runtime.initialize(session.output_sample_rate,
                                           &buffers->encode);
@@ -217,6 +273,14 @@ bool run_voice_conversation()
         xiaozhi_snapshot_set(kXiaozhiAiListening, "正在聆听", "请开始说话");
     }
     TickType_t last_activity = xTaskGetTickCount();
+    // 临时诊断计数器
+    unsigned diag_iters = 0;
+    unsigned diag_reads_pos = 0;
+    unsigned diag_reads_zero = 0;
+    unsigned diag_reads_neg = 0;
+    unsigned diag_sends = 0;
+    int64_t diag_send_us = 0;
+    TickType_t diag_next = 0;
     while (ready && (xEventGroupGetBits(s_events) & kAiPageActiveBit) != 0 &&
            !s_pomodoro_audio_suspended.load(std::memory_order_acquire) &&
            (xTaskGetTickCount() - last_activity) < pdMS_TO_TICKS(kConversationIdleTimeoutMs)) {
@@ -232,6 +296,37 @@ bool run_voice_conversation()
             break;
         }
         publish_pending_assistant_text(&session);
+        {
+            // 临时诊断：每 2 秒打印一次会话上行门控状态，定位麦克风不发送的原因。
+            ++diag_iters;
+            TickType_t diag_now = xTaskGetTickCount();
+            if (app_tick_deadline_reached(diag_now, diag_next)) {
+                XiaozhiVoiceRuntimeSnapshot voice_snap = {};
+                xiaozhi_voice_get_runtime_snapshot(&voice_snap);
+                ESP_LOGI(TAG,
+                         "上行诊断: stream=%d avail=%u speak=%d resume=%d disc=%d enc_in=%d "
+                         "iters=%u rx>0=%u rx0=%u rx<0=%u sends=%u send_us=%lld",
+                         voice_snap.streaming ? 1 : 0,
+                         static_cast<unsigned>(xiaozhi_voice_processed_bytes_available()),
+                         session.server_speaking ? 1 : 0,
+                         session.resume_listening_pending ? 1 : 0,
+                         session.peer_disconnected ? 1 : 0,
+                         codec_runtime.encoder_input_size,
+                         diag_iters,
+                         diag_reads_pos,
+                         diag_reads_zero,
+                         diag_reads_neg,
+                         diag_sends,
+                         static_cast<long long>(diag_send_us));
+                diag_iters = 0;
+                diag_reads_pos = 0;
+                diag_reads_zero = 0;
+                diag_reads_neg = 0;
+                diag_sends = 0;
+                diag_send_us = 0;
+                diag_next = diag_now + pdMS_TO_TICKS(10000);
+            }
+        }
         bool wake_detected = !session.peer_disconnected && xiaozhi_voice_take_wake_word();
         TickType_t wake_tick = xTaskGetTickCount();
         uint32_t speaking_elapsed_ms = session.tts_started_tick_set
@@ -264,11 +359,24 @@ bool run_voice_conversation()
         if (!session.peer_disconnected &&
             xiaozhi_microphone_uplink_allowed(
                 session.server_speaking,
-                session.resume_listening_pending) &&
-            xiaozhi_voice_processed_bytes_available() >=
-            static_cast<size_t>(codec_runtime.encoder_input_size)) {
-            if (!xiaozhi_send_encoded_microphone(&session, &codec_runtime)) {
-                ready = false;
+                session.resume_listening_pending)) {
+            // 批量追赶：AEC 流积压时一次循环最多补发 6 帧（20ms/帧），
+            // 保证消费速率不低于生产速率（16kHz×2B ≈ 32KB/s），否则流会
+            // 持续涨满丢帧、云端听到的语音断续。
+            for (int uplink_burst = 0; uplink_burst < 6; ++uplink_burst) {
+                if (xiaozhi_voice_processed_bytes_available() <
+                    static_cast<size_t>(codec_runtime.encoder_input_size)) {
+                    break;
+                }
+                const int64_t uplink_start_us = esp_timer_get_time();
+                if (!xiaozhi_send_encoded_microphone(&session, &codec_runtime)) {
+                    ready = false;
+                    break;
+                }
+                ++diag_sends;
+                diag_send_us += esp_timer_get_time() - uplink_start_us;
+            }
+            if (!ready) {
                 break;
             }
         }
@@ -281,23 +389,49 @@ bool run_voice_conversation()
                                           kReadTimeoutMs);
         }
         if (received > 0) {
+            ++diag_reads_pos;
+        } else if (received == 0) {
+            ++diag_reads_zero;
+        } else {
+            ++diag_reads_neg;
+        }
+        if (received > 0) {
             last_activity = xTaskGetTickCount();
             if (esp_transport_ws_get_read_opcode(session.socket) == WS_TRANSPORT_OPCODES_BINARY) {
-                if (!xiaozhi_decode_incoming_audio(
-                        &session,
-                        reinterpret_cast<uint8_t *>(buffers->incoming),
-                        static_cast<size_t>(received),
-                        &codec_runtime,
-                        &buffers->audio)) {
+#ifdef CONFIG_XIAOLING_AI_BACKEND
+                bool decoded = xiaoling_decode_incoming_audio(
+                    &session,
+                    reinterpret_cast<uint8_t *>(buffers->incoming),
+                    static_cast<size_t>(received),
+                    &codec_runtime,
+                    &buffers->audio);
+#else
+                bool decoded = xiaozhi_decode_incoming_audio(
+                    &session,
+                    reinterpret_cast<uint8_t *>(buffers->incoming),
+                    static_cast<size_t>(received),
+                    &codec_runtime,
+                    &buffers->audio);
+#endif
+                if (!decoded) {
                     ready = false;
                     break;
                 }
             } else if (esp_transport_ws_get_read_opcode(session.socket) == WS_TRANSPORT_OPCODES_TEXT) {
-                if (!xiaozhi_handle_incoming_text_frame(
-                        &session,
-                        buffers->incoming,
-                        sizeof(buffers->incoming),
-                        static_cast<size_t>(received))) {
+#ifdef CONFIG_XIAOLING_AI_BACKEND
+                bool handled = xiaoling_handle_incoming_text_frame(
+                    &session,
+                    buffers->incoming,
+                    sizeof(buffers->incoming),
+                    static_cast<size_t>(received));
+#else
+                bool handled = xiaozhi_handle_incoming_text_frame(
+                    &session,
+                    buffers->incoming,
+                    sizeof(buffers->incoming),
+                    static_cast<size_t>(received));
+#endif
+                if (!handled) {
                     ready = false;
                     break;
                 }
@@ -333,10 +467,17 @@ bool run_voice_conversation()
             // Discard all samples captured while TTS was playing before the
             // server starts the next automatic listening turn.
             xiaozhi_voice_set_streaming(true);
+#ifdef CONFIG_XIAOLING_AI_BACKEND
+            if (!xiaoling_send_start_session(&session)) {
+                ready = false;
+                break;
+            }
+#else
             if (!websocket_send_listen_start(&session)) {
                 ready = false;
                 break;
             }
+#endif
             bool empty_reply = xiaozhi_turn_reply_is_empty(
                 session.turn_user_text_received,
                 session.turn_assistant_text_received,
@@ -381,6 +522,11 @@ bool run_voice_conversation()
         }
     }
     xiaozhi_tts_playback_stop();
+#ifdef CONFIG_XIAOLING_AI_BACKEND
+    xiaoling_tts_url_stop();
+    // 会话即将销毁，先解绑活跃会话并等待 TTS 任务退出事件发布窗口。
+    xiaoling_set_conversation_session(nullptr);
+#endif
     xiaozhi_voice_stop();
     codec_runtime.release();
     buffers_lease.reset();
@@ -391,6 +537,12 @@ bool run_voice_conversation()
 
 void stop_voice_session()
 {
+#ifdef CONFIG_XIAOLING_AI_BACKEND
+    // 页面退出/异常路径也必须停掉小聆 TTS 任务并解绑会话，
+    // 防止任务在会话销毁后继续使用悬空指针。
+    xiaoling_tts_url_stop();
+    xiaoling_set_conversation_session(nullptr);
+#endif
     xiaozhi_voice_stop();
     s_voice_started = false;
 }
@@ -537,7 +689,11 @@ void xiaozhi_ai_task(void *)
                                             activation_attempt_scheduled,
                                             now,
                                             next_activation_attempt)) {
+#ifdef CONFIG_XIAOLING_AI_BACKEND
+            xiaoling_activate_or_restore_session();
+#else
             xiaozhi_activate_or_restore_session();
+#endif
             next_activation_attempt = now + pdMS_TO_TICKS(kActivationRetryMs);
             activation_attempt_scheduled = true;
             xiaozhi_snapshot_get(&current_snapshot);
@@ -686,14 +842,22 @@ void xiaozhi_ai_set_page_active(bool active)
                                                   4,
                                                   s_task_stack,
                                                   &s_task_buffer,
-                                                  tskNO_AFFINITY);
+                                                  // 固定到 CPU1：Opus 20ms 编码 + WS/MCP 解析
+                                                  // 很吃 CPU，若放任调度到 CPU0 会与
+                                                  // AFE feed/LVGL 抢占导致 IDLE0 饿死
+                                                  //（task_wdt 每 5s 告警、上行卡顿）。
+                                                  1);
     if (!s_task_handle) {
         ESP_LOGW(TAG, "Xiaozhi AI task creation failed");
         s_task_start_retry.record_failure(task_start_now);
         s_task_exited.store(true);
         s_task_handle = nullptr;
         xEventGroupClearBits(s_events, kAiWakeBit);
+#ifdef CONFIG_XIAOLING_AI_BACKEND
+        xiaozhi_snapshot_set(kXiaozhiAiError, kErrorStatus, "小聆任务启动失败");
+#else
         xiaozhi_snapshot_set(kXiaozhiAiError, kErrorStatus, "小智任务启动失败");
+#endif
         return;
     }
     s_task_start_retry.reset();
@@ -762,5 +926,10 @@ XiaozhiActivitySnapshot xiaozhi_ai_activity_snapshot_load()
 void xiaozhi_ai_clear_activation()
 {
     release_realtime_network();
+#ifdef CONFIG_XIAOLING_AI_BACKEND
+    xiaoling_tts_url_stop();
+    (void)xiaoling_clear_activation_storage();
+#else
     (void)xiaozhi_clear_activation_storage();
+#endif
 }

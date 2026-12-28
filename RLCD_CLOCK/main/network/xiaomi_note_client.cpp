@@ -29,12 +29,15 @@
 #include <string.h>
 #include <strings.h>
 
+#include <atomic>
+
 using namespace xiaomi_note_crypto;
 
 const char *const kNoteApiBasePath = "/mic/note/pc/v3.1/user";
 const char *const kTodoApiPath = "/mic/todo/pc/v1/user/records";
 
 namespace {
+std::atomic<bool> s_todo_fetch_succeeded{false};
 constexpr const char *kNoteApiHost = "noteapi.micloud.xiaomi.net";
 constexpr const char *kNoteApiIp = "220.181.52.214";
 constexpr const char *kUserAgent =
@@ -1465,8 +1468,14 @@ size_t xiaomi_note_fetch_entries()
     return total_count;
 }
 
+bool xiaomi_note_todo_fetch_succeeded()
+{
+    return s_todo_fetch_succeeded.load(std::memory_order_acquire);
+}
+
 size_t xiaomi_note_fetch_todo_entries(size_t start_index)
 {
+    s_todo_fetch_succeeded.store(false, std::memory_order_release);
     NoteApiCredentials cred;
     if (!load_credentials(&cred)) {
         return start_index;
@@ -1511,6 +1520,7 @@ size_t xiaomi_note_fetch_todo_entries(size_t start_index)
     size_t count = extract_todos(root, start_index);
     cJSON_Delete(root);
 
+    s_todo_fetch_succeeded.store(true, std::memory_order_release);
     ESP_LOGI(TAG, "todo fetch: %d entries loaded (start=%d)",
              (int)(count - start_index), (int)start_index);
     return count;

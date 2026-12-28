@@ -228,4 +228,77 @@ bool parse_server_hello(WebsocketSession *session, const char *json, size_t len)
                                       &session->output_sample_rate);
 }
 
+bool open_xiaoling_websocket(WebsocketSession *session,
+                             const char *url,
+                             const char *token,
+                             const char *cloud_device_id,
+                             const char *client_id)
+{
+    if (!session || !url || !token || !cloud_device_id || !client_id) {
+        return false;
+    }
+    bool secure = false;
+    char host[128] = {};
+    char path[768] = {};
+    int port = 0;
+    if (!xiaozhi_protocol::parse_websocket_url(url, &secure, host, sizeof(host), &port,
+                                               path, sizeof(path))) {
+        return false;
+    }
+    if (!acquire_network_http_transaction_lock(pdMS_TO_TICKS(kTimeoutMs))) {
+        return false;
+    }
+    session->network_transaction_locked = true;
+    session->parent = secure ? esp_transport_ssl_init() : esp_transport_tcp_init();
+    if (!session->parent) {
+        close_websocket(session);
+        return false;
+    }
+    if (secure) {
+        esp_transport_ssl_crt_bundle_attach(session->parent, esp_crt_bundle_attach);
+    }
+    session->socket = esp_transport_ws_init(session->parent);
+    if (!session->socket) {
+        close_websocket(session);
+        return false;
+    }
+    char headers[320] = {};
+    snprintf(headers,
+             sizeof(headers),
+             "Device-Id: %s\r\nClient-Id: %s\r\n",
+             cloud_device_id,
+             client_id);
+    // 小聆 JWT 约 390 字符，加 "Bearer " 后 397+，原 300 字节缓冲会截断令牌。
+    char authorization[520] = {};
+    xiaozhi_protocol::format_websocket_authorization(authorization,
+                                                     sizeof(authorization),
+                                                     token);
+    esp_transport_ws_set_path(session->socket, path);
+    if (!websocket_option_set(
+            esp_transport_ws_set_user_agent(session->socket,
+                                            "ESP32-S3-RLCD-4.2/xiaoling"),
+            "User-Agent") ||
+        !websocket_option_set(esp_transport_ws_set_headers(session->socket, headers),
+                              "headers") ||
+        !websocket_option_set(esp_transport_ws_set_auth(session->socket, authorization),
+                              "Authorization")) {
+        ESP_LOGW(TAG, "小聆 WebSocket 选项配置失败");
+        close_websocket(session);
+        return false;
+    }
+    const int connect_result = esp_transport_connect(session->socket, host, port, kTimeoutMs);
+    const int upgrade_status = esp_transport_ws_get_upgrade_request_status(session->socket);
+    if (connect_result != 0 || upgrade_status != 101) {
+        ESP_LOGW(TAG, "小聆 WebSocket 连接失败: connect=%d upgrade=%d host=%s path_len=%u",
+                 connect_result, upgrade_status, host, static_cast<unsigned>(strlen(path)));
+        close_websocket(session);
+        return false;
+    }
+    ESP_LOGI(TAG, "小聆 WebSocket 握手成功: host=%s path_len=%u token_len=%u",
+             host, static_cast<unsigned>(strlen(path)), static_cast<unsigned>(strlen(token)));
+    session->version = 4; // 小聆帧格式：2 字节大端长度 + Opus
+    session->output_sample_rate = 16000;
+    return true;
+}
+
 } // namespace xiaozhi_websocket

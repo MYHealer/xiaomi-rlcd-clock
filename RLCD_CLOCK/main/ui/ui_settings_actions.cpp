@@ -1,6 +1,7 @@
 // 处理设置页网络、声音、显示和系统操作，不承担页面绘制。
 #include "ui_settings_actions.h"
 
+#include "ai_brand.h"
 #include "active_work_page_state_internal.h"
 #include "alarm_services.h"
 #include "app_event_group.h"
@@ -51,7 +52,7 @@ constexpr const char *kSettingsSyncBusyFeedback = "请等待同步完成";
 constexpr const char *kSettingsOfflineEnabledFeedback = "离线模式已开启";
 constexpr const char *kSettingsOfflineDisabledFeedback = "离线模式已关闭";
 constexpr const char *kOfflinePageUnavailableFeedback = "当前处于离线模式";
-constexpr const char *kManualWeatherCityEditFeedback = "请进入配网页/小智/网页修改";
+constexpr const char *kManualWeatherCityEditFeedback = "请进入配网页/" AI_BRAND_NAME "/网页修改";
 constexpr const char *kManualWeatherCityClearConfirmFeedback = "再次确认清除";
 constexpr const char *kManualWeatherCityAutoFeedback = "已恢复自动定位";
 constexpr const char *kManualNtpSyncFeedback = "正在同步时间...";
@@ -66,15 +67,15 @@ constexpr const char *kAllDayChimeDisabledFeedback = "全天提醒已关闭";
 constexpr const char *kPageOrderInstructionFeedback = "BOOT交换并保存";
 constexpr const char *kPageSwitchInstructionFeedback = "页面开关：BOOT切换";
 constexpr const char *kLastWorkPageFeedback = "至少保留一个页面";
-constexpr const char *kXiaozhiNeedsHomeFeedback = "请至少保留一个非小智页面";
-constexpr const char *kXiaozhiHomeBlockedFeedback = "小智AI不能设为主页";
+constexpr const char *kXiaozhiNeedsHomeFeedback = "请至少保留一个非" AI_BRAND_NAME "页面";
+constexpr const char *kXiaozhiHomeBlockedFeedback = AI_BRAND_NAME "AI不能设为主页";
 constexpr const char *kPomodoroRunningFeedback = "请先取消番茄钟";
-constexpr const char *kXiaozhiAutoReturnEnabledFeedback = "小智节能已开启";
-constexpr const char *kXiaozhiAutoReturnDisabledFeedback = "小智节能已关闭";
+constexpr const char *kXiaozhiAutoReturnEnabledFeedback = AI_BRAND_NAME "节能已开启";
+constexpr const char *kXiaozhiAutoReturnDisabledFeedback = AI_BRAND_NAME "节能已关闭";
 constexpr const char *kGalleryRotationBuiltinFeedback = "默认图片固定24h";
 constexpr const char *kGalleryRotationFeedbackFormat = "图片切换 %s";
 constexpr const char *kAlarmDisabledFeedback = "闹钟已关闭";
-constexpr const char *kAlarmSetByXiaozhiFeedback = "请通过小智AI设置";
+constexpr const char *kAlarmSetByXiaozhiFeedback = "请通过" AI_BRAND_NAME "AI设置";
 constexpr const char *kWorkPageFeedbackFormat = "%s%s";
 constexpr const char *kWorkPageEnabledSuffix = "已开启";
 constexpr const char *kWorkPageDisabledSuffix = "已关闭";

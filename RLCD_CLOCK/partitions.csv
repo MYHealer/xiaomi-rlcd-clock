@@ -2,7 +2,8 @@
 # Note: if you have increased the bootloader size, make sure to update the offsets to avoid overlap
 nvs,      data, nvs,     ,         0x6000,
 phy_init, data, phy,     ,         0x1000,
-app,      app,  ota_0,   ,         0x800000,
+# 12 MB app 分区：为小聆 Lua 小应用运行时预留空间（原 8 MB 仅余约 170 KB）
+app,      app,  ota_0,   ,         0xC00000,
 assets,   data, 0x40,    ,         2M,
 model,    data, spiffs,  ,         128K,
 coredump, data, coredump, ,         64K,

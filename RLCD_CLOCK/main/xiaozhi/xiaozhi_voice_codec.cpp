@@ -27,11 +27,19 @@ bool VoiceCodecRuntime::initialize(int output_sample_rate,
     encoder_cfg.sample_rate = ESP_AUDIO_SAMPLE_RATE_16K;
     encoder_cfg.channel = ESP_AUDIO_MONO;
     encoder_cfg.bits_per_sample = ESP_AUDIO_BIT16;
+#ifdef CONFIG_XIAOLING_AI_BACKEND
+    encoder_cfg.frame_duration = ESP_OPUS_ENC_FRAME_DURATION_20_MS;
+    encoder_cfg.bitrate = 16000;
+    encoder_cfg.application_mode = ESP_OPUS_ENC_APPLICATION_VOIP;
+    encoder_cfg.enable_dtx = false;
+    encoder_cfg.enable_vbr = false;
+#else
     encoder_cfg.frame_duration = ESP_OPUS_ENC_FRAME_DURATION_60_MS;
     encoder_cfg.bitrate = ESP_OPUS_BITRATE_AUTO;
     encoder_cfg.application_mode = ESP_OPUS_ENC_APPLICATION_AUDIO;
     encoder_cfg.enable_dtx = true;
     encoder_cfg.enable_vbr = true;
+#endif
 
     esp_opus_dec_cfg_t decoder_cfg = ESP_OPUS_DEC_CONFIG_DEFAULT();
     decoder_cfg.sample_rate = output_sample_rate;
@@ -60,6 +68,8 @@ bool VoiceCodecRuntime::initialize(int output_sample_rate,
                                     &encoder_output_size) != ESP_AUDIO_ERR_OK) {
         ready = false;
     }
+    // 注意：encoder_output_size 只是输出缓冲上限（实测 140），不是每帧实际字节数；
+    // 小聆要求的 40 字节由 20ms/16kbps CBR 配置保证，实际长度看 process 的 encoded_bytes。
     if (ready &&
         (encoder_input_size != static_cast<int>(sizeof(VoiceEncodeBuffers::mono)) ||
          encoder_output_size <= 0 ||

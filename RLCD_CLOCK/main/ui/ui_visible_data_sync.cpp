@@ -17,6 +17,7 @@
 #include "ui_text_format.h"
 #include "ui_visible_cache.h"
 #include "ui_work_page_catalog.h"
+#include "xiaozhi_ai.h"
 #include "weather_state.h"
 #include "xiaomi_note_state.h"
 #include "weather_wifi_ab_test.h"
@@ -85,6 +86,10 @@ bool active_page_allows_saying_sync(void)
 
 bool active_page_allows_notes_sync(void)
 {
+    // 小智/小聆 AI 页让步：语音对话的 WebSocket、TTS 下载和 MCP 工具都要
+    // 抢网络 HTTP 事务锁与内部 RAM，笔记同步连续抓 6 页会把锁占满 ~25s，
+    // 直接把 TTS 顶到超时。离开 AI 页后周期同步自动恢复。
+    if (xiaozhi_ai_page_active()) return false;
     // 只有歌词/投屏页（MiPlay player）才让步：进入该页立即取消同步，
     // 释放内部 RAM 给音频+显示。其余所有页面（含时钟/天气/设置/笔记/待办）
     // 都放行 60s 周期增量同步。

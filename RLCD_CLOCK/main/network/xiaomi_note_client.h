@@ -13,6 +13,8 @@ size_t xiaomi_note_fetch_entries();
 // 从云端拉取待办列表，追加到快照（start_index 之后）。
 // 返回快照总条数（笔记+待办），失败返回 start_index。
 size_t xiaomi_note_fetch_todo_entries(size_t start_index);
+// 最近一次 xiaomi_note_fetch_todo_entries() 是否成功完成（false = 网络/解析失败）。
+bool xiaomi_note_todo_fetch_succeeded();
 
 // 测试凭据是否有效（GET guide/status）。
 bool xiaomi_note_probe();

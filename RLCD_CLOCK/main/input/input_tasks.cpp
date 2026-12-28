@@ -10,6 +10,7 @@
 #include "input_button_wait_policy.h"
 #include "miplay_media_state.h"
 #include "network_diagnostics_state.h"
+#include "task_heartbeat.h"
 #include "ui_miplay_player.h"
 #include "miplay_remote.h"
 #include "chime_runtime_state_internal.h"
@@ -27,6 +28,8 @@
 #include "ui_work_page_catalog.h"
 #include "ui_xiaomi_login_qr.h"
 #include "wifi_portal_state.h"
+#include "miniapp/miniapp.h"
+#include "miniapp/miniapp_buttons.h"
 
 #include "esp_sleep.h"
 #include "esp_log.h"
@@ -234,6 +237,7 @@ void button_task(void *)
     bool key_press_stopped_alert = false;
 
     for (;;) {
+        task_heartbeat::bump_button();
         runtime_health_record_current_task_stack(RegularAppTaskId::kButton);
         TickType_t now = xTaskGetTickCount();
         bool boot_pressed = gpio_get_level(kBootButtonGpio) == 0;
@@ -261,6 +265,11 @@ void button_task(void *)
         } else {
             if (boot_pressed_since != 0 && boot_press_stopped_alert) {
                 // 提醒音播放期间任意按键只负责停止音频，不继续执行原按键动作。
+            } else if (boot_pressed_since != 0 && miniapp_is_active()) {
+                // 小应用运行中：BOOT 短按转发为按键事件。
+                if (button_press_is_short(now - boot_pressed_since) && !boot_long_handled) {
+                    (void)miniapp_button_click(MINIAPP_BUTTON_BOOT);
+                }
             } else if (boot_pressed_since != 0 && settings_page_requested()) {
                 TickType_t held = now - boot_pressed_since;
                 if (button_press_is_short(held)) {
@@ -314,7 +323,7 @@ void button_task(void *)
                 if (settings_page_requested()) {
                     settings_activity_record(now);
                 }
-                if (!key_press_stopped_alert &&
+                if (!key_press_stopped_alert && !miniapp_is_active() &&
                     !settings_page_requested() && !info_page_requested() && !network_diag_page_requested()) {
                     if (active_work_page_load() == kWorkPageMiPlayPlayer &&
                         miplay_media_is_active()) {
@@ -326,6 +335,14 @@ void button_task(void *)
                         notify_ui_task();
                     }
                 }
+            } else if (miniapp_is_active() && !key_press_stopped_alert &&
+                       !key_long_handled &&
+                       button_press_is_long(now - key_pressed_since)) {
+                // 小应用运行中：KEY 长按退出小应用。
+                (void)miniapp_exit();
+                key_long_handled = true;
+                ESP_LOGI(TAG, "key long press: exit miniapp");
+                notify_ui_task();
             } else if (!key_press_stopped_alert &&
                        !key_press_opened_settings &&
                        !key_long_handled &&
@@ -391,6 +408,13 @@ void button_task(void *)
                     int cur = chime_runtime_volume_percent();
                     chime_runtime_volume_percent_store(cur - 5 < 0 ? 0 : cur - 5);
                     notify_ui_task();
+                }
+            }
+            if (key_pressed_since != 0 && !key_press_stopped_alert && !key_long_handled &&
+                miniapp_is_active()) {
+                // 小应用运行中：KEY 短按转发为按键事件。
+                if (button_press_is_short(now - key_pressed_since)) {
+                    (void)miniapp_button_click(MINIAPP_BUTTON_KEY);
                 }
             }
             if (key_pressed_since != 0 &&

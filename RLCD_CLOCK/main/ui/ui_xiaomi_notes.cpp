@@ -669,10 +669,17 @@ void build_xiaomi_notes_page()
     lv_obj_set_scroll_dir(s_scroll, LV_DIR_NONE);  // 禁用滚动，手动管理位置
     lv_obj_add_flag(s_scroll, LV_OBJ_FLAG_HIDDEN);
 
-    // Initial empty state
-    show_empty_state("加载中...");
+    // ★ 本地优先：开机时 network_services 已把 SD 卡缓存载入快照。
+    //   有缓存就直接渲染，不先摆"加载中..."——否则紧接着的云端同步一旦
+    //   失败，kFailed 分支会把"加载中/同步失败"糊在已有数据上。
+    XiaomiNoteSnapshot snap = xiaomi_note_snapshot_read();
+    if (snap.count > 0) {
+        show_note_list();
+    } else {
+        show_empty_state("加载中...");
+    }
 
-    // Trigger first sync if credentials are configured
+    // 云端同步静默进行：上面的列表已经渲染好，同步状态变化不动它。
     if (xiaomi_note_credentials_configured()) {
         ESP_LOGI(kTag, "credentials configured, triggering sync");
         app_event_group_set_bits(kVisibleXiaomiNotesSyncBit);
@@ -722,10 +729,21 @@ bool update_xiaomi_notes_page(const struct tm &local)
         case XiaomiNoteSyncStatus::kSyncing:
             update_stats_label(0, "同步中...");
             break;
-        case XiaomiNoteSyncStatus::kFailed:
-            show_empty_state("同步失败，请重试");
-            update_stats_label(0, "同步失败");
+        case XiaomiNoteSyncStatus::kFailed: {
+            // ★ 本地优先/静默同步：已有缓存数据时，云端失败不该盖掉列表。
+            //   只把状态记在 stats 角标（不遮列表），下一轮照常自动重试。
+            const bool has_cache = xiaomi_note_snapshot_read().count > 0;
+            if (has_cache) {
+                update_stats_label(0, "离线(缓存)");
+                if (s_empty_label) {
+                    lv_obj_add_flag(s_empty_label, LV_OBJ_FLAG_HIDDEN);
+                }
+            } else {
+                show_empty_state("同步失败，请重试");
+                update_stats_label(0, "同步失败");
+            }
             break;
+        }
         case XiaomiNoteSyncStatus::kSuccess:
         case XiaomiNoteSyncStatus::kIdle:
             // ★ 成功/空闲必须【主动清掉】失败态残留。

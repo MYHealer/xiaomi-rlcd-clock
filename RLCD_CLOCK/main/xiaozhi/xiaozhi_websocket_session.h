@@ -68,6 +68,12 @@ bool websocket_send_wake_abort(WebsocketSession *session);
 bool suspend_websocket_transaction_lock(WebsocketSession *session);
 bool restore_websocket_transaction_lock(WebsocketSession *session, bool was_locked);
 bool open_websocket(WebsocketSession *session, const char *url, const char *token, int version);
+// 小聆 WebSocket 握手：URL 已包含 Base64 param，鉴权头使用 Bearer + Device-Id + Client-Id。
+bool open_xiaoling_websocket(WebsocketSession *session,
+                             const char *url,
+                             const char *token,
+                             const char *cloud_device_id,
+                             const char *client_id);
 bool parse_server_hello(WebsocketSession *session, const char *json, size_t len);
 
 } // namespace xiaozhi_websocket

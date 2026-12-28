@@ -1,6 +1,7 @@
 // 应用小智 STT、TTS 和情绪事件，集中维护字幕与播放尾帧状态。
 #include "xiaozhi_conversation_events.h"
 
+#include "ai_brand.h"
 #include "app_tick_time.h"
 #include "xiaozhi_conversation_policy.h"
 #include "xiaozhi_incoming_event_parser.h"
@@ -18,7 +19,7 @@ namespace {
 constexpr uint32_t kExitReplyTimeoutMs = 15000;
 constexpr uint32_t kUserSubtitleMinVisibleMs = 2200;
 constexpr const char *kTag = "WeatherClock";
-constexpr const char *kSpeakingStatus = "小智正在说话";
+constexpr const char *kSpeakingStatus = AI_BRAND_NAME "正在说话";
 
 void handle_incoming_tts_start(xiaozhi_websocket::WebsocketSession &session)
 {

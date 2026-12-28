@@ -1,9 +1,10 @@
 // 管理小智页面快照的互斥存储、状态更新和 UI 通知。
 #pragma once
 
+#include "ai_brand.h"
 #include "xiaozhi_ai.h"
 
-inline constexpr const char *kXiaozhiDefaultStatus = "小智准备中";
+inline constexpr const char *kXiaozhiDefaultStatus = XIAOZHI_DEFAULT_STATUS;
 
 bool xiaozhi_snapshot_state_init();
 void xiaozhi_snapshot_state_deinit();

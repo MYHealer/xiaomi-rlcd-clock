@@ -4,9 +4,15 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "sdkconfig.h"
 #include <esp_ae_rate_cvt.h>
 
+#ifdef CONFIG_XIAOLING_AI_BACKEND
+// 小聆 opus-wb 要求 16 kHz / 20 ms / 40 bytes（16 kbps CBR）Opus 帧。
+inline constexpr size_t kXiaozhiOpusFrameSamples = 320;
+#else
 inline constexpr size_t kXiaozhiOpusFrameSamples = 960;
+#endif
 inline constexpr size_t kXiaozhiOpusPacketCapacity = 1280;
 inline constexpr size_t kXiaozhiWebsocketAudioHeaderCapacity = 16;
 

@@ -174,6 +174,13 @@ bool xiaozhi_send_encoded_microphone(
         memcpy(buffers->framed + 4, buffers->opus, payload_len);
         payload = reinterpret_cast<const char *>(buffers->framed);
         payload_len = framed_len;
+    } else if (session->version == 4) {
+        // 小聆 opus-wb：2 字节大端有效载荷长度 + Opus 数据。
+        uint16_t network_len = htons(static_cast<uint16_t>(payload_len));
+        memcpy(buffers->framed, &network_len, sizeof(network_len));
+        memcpy(buffers->framed + 2, buffers->opus, payload_len);
+        payload = reinterpret_cast<const char *>(buffers->framed);
+        payload_len = framed_len;
     }
     return esp_transport_ws_send_raw(
                session->socket,

@@ -22,6 +22,8 @@ bool xiaozhi_voice_start();
 bool xiaozhi_voice_start_conversation();
 void xiaozhi_voice_stop();
 bool xiaozhi_voice_take_wake_word();
+// 调试通道：模拟一次唤醒词命中（仅唤醒监听运行时有效）。
+void xiaozhi_voice_debug_trigger_wake();
 bool xiaozhi_voice_is_listening();
 void xiaozhi_voice_get_runtime_snapshot(XiaozhiVoiceRuntimeSnapshot *out);
 void xiaozhi_voice_set_streaming(bool enabled);

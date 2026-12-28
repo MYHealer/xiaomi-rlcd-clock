@@ -16,6 +16,7 @@
 #include "battery_runtime_state.h"
 #include "local_sensor_state.h"
 #include "device_settings_persistence.h"
+#include "internal_stack_call.h"
 #endif
 
 #include <atomic>
@@ -452,9 +453,17 @@ bool xiaozhi_mcp_flush_pending_settings()
     if (!s_volume_save_pending.load()) {
         return true;
     }
+#ifdef XIAOZHI_MCP_HOST_TEST
     if (!save_hourly_chime_setting()) {
         return false;
     }
+#else
+    // 由小智 AI 任务调用（栈在 PSRAM），写 NVS 时切到内部栈。
+    if (!internal_stack_call(
+            [](void *) { return save_hourly_chime_setting(); }, nullptr)) {
+        return false;
+    }
+#endif
     s_volume_save_pending.store(false);
     return true;
 }

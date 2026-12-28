@@ -7,6 +7,7 @@
 #include "app_metadata.h"
 #include "app_task_readiness.h"
 #include "app_task_startup.h"
+#include "internal_stack_call.h"
 #include "lvgl_bsp.h"
 #include "alarm_services_internal.h"
 #include "battery_runtime_state_internal.h"
@@ -328,6 +329,8 @@ extern "C" void app_main(void)
     if (!init_nvs_storage()) {
         return;
     }
+    // 提前创建内部栈辅助任务：后续 PSRAM 栈任务（AI/Lua）的 NVS 写入经它执行。
+    (void)internal_stack_call_init();
 
     if (!ota_runtime_state_init()) {
         ESP_LOGE(TAG, MAIN_OTA_RUNTIME_STATE_INIT_FAILED_LOG_FORMAT);

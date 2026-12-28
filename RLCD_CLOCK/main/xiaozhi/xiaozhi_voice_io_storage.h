@@ -5,7 +5,8 @@
 
 #include <cstddef>
 
-constexpr size_t kXiaozhiIncomingAudioBufferSize = 4096;
+// 需容纳 tools/list（含小聆小应用工具）等较长 MCP 文本帧。
+constexpr size_t kXiaozhiIncomingAudioBufferSize = 16384;
 static_assert(kXiaozhiIncomingAudioBufferSize > 0,
               "Xiaozhi incoming audio buffer must not be empty");
 

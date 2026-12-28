@@ -20,6 +20,9 @@ namespace xiaozhi_protocol {
     if (version == 3) {
         return 4;
     }
+    if (version == 4) {
+        return 2; // 小聆 opus-wb：2 字节大端载荷长度
+    }
     return 0;
 }
 
@@ -33,6 +36,7 @@ namespace xiaozhi_protocol {
     }
     const size_t header_len = audio_frame_header_size(version);
     if ((version == 3 && payload_len > std::numeric_limits<uint16_t>::max()) ||
+        (version == 4 && payload_len > std::numeric_limits<uint16_t>::max()) ||
         (version == 2 && payload_len > std::numeric_limits<uint32_t>::max()) ||
         header_len > frame_capacity ||
         payload_len > frame_capacity - header_len) {
@@ -85,6 +89,19 @@ namespace xiaozhi_protocol {
     } else if (version == 3) {
         declared_len = (static_cast<size_t>(frame[2]) << 8) |
                        static_cast<size_t>(frame[3]);
+    } else if (version == 4) {
+        declared_len = (static_cast<size_t>(frame[0]) << 8) |
+                       static_cast<size_t>(frame[1]);
+        // 小聆下行既可能是 2 字节长度前缀 Opus，也可能是裸 Opus 包。
+        // 长度前缀与剩余字节数严格吻合才剥离，否则整帧作为 Opus 载荷。
+        if (declared_len > 0 && declared_len == frame_len - header_len) {
+            *payload_offset = header_len;
+            *payload_len = declared_len;
+            return true;
+        }
+        *payload_offset = 0;
+        *payload_len = frame_len;
+        return true;
     }
     if (declared_len == 0 || declared_len > frame_len - header_len) {
         return false;

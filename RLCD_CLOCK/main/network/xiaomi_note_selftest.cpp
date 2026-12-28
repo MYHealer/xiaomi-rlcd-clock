@@ -8,6 +8,10 @@
 #include "active_work_page_state_internal.h"   // m/o 命令：注入遥控器选中请求
 #include "ui_task_notify.h"                    // m/o 命令：唤醒 UI 任务消费请求
 #include "work_page_ids.h"
+#include "xiaozhi_voice.h"     // k 命令：调试模拟唤醒词命中
+#include "xiaoling_protocol.h" // y 命令：注入 TTS 测试帧验证下行播放链路
+#include "device_settings_persistence.h" // A 命令：切换节能自动返回
+#include "xiaozhi_auto_return_state.h"
 
 #include "cJSON.h"
 #include <driver/uart.h>
@@ -1099,6 +1103,17 @@ void udp_exec_task(void *param)
     case 'r': cmd_sync_refresh(); break;  // 触发同步并等待完成
     case 's': cmd_status(); break;
     case 'x': xiaomi_note_selftest_request(); break;  // 按需跑开机自测（16KB）
+    case 'k': xiaozhi_voice_debug_trigger_wake(); break;  // 调试：模拟唤醒词命中
+    case 'y':  // 调试：注入 TTS result 帧，端到端验证 MP3 下载→解码→播放
+        xiaoling_tts_inject_test_url("https://samplelib.com/mp3/sample-3s.mp3");
+        break;
+    case 'A':  // 调试：切换节能自动返回（卡死复现时关闭，让设备停在 AI 页）
+    {
+        const bool next = !xiaozhi_auto_return_enabled_load();
+        (void)set_xiaozhi_auto_return_setting(next);
+        ESP_LOGI(kTag, "[A] xiaozhi auto-return -> %d", next ? 1 : 0);
+        break;
+    }
     case 'v': cmd_version(); break;
     case 'u': {
         // 读出 UI stats 标签实际文本 + 实时统计（验证"7/116"类显示 bug）

@@ -2,6 +2,7 @@
 #include "weather_city_mcp_internal.h"
 
 #include "app_event_group.h"
+#include "internal_stack_call.h"
 #include "network_config.h"
 #include "network_credentials_state.h"
 #include "network_sync_request_generation.h"
@@ -135,7 +136,7 @@ bool weather_city_mcp_save_pending()
     return weather_city_pending_exists();
 }
 
-bool weather_city_mcp_flush_pending_save()
+static bool weather_city_mcp_flush_pending_save_body()
 {
     WeatherCityPendingSnapshot snapshot = {};
     if (!weather_city_pending_snapshot(&snapshot)) {
@@ -153,4 +154,11 @@ bool weather_city_mcp_flush_pending_save()
     }
     notify_ui_task();
     return true;
+}
+
+bool weather_city_mcp_flush_pending_save()
+{
+    // 该入口由小智 AI 任务调用（栈在 PSRAM），落盘 NVS 时切到内部栈。
+    return internal_stack_call(
+        [](void *) { return weather_city_mcp_flush_pending_save_body(); }, nullptr);
 }

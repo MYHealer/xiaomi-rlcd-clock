@@ -1,6 +1,7 @@
 // 管理工作页名称、启用状态、页面特征和用户自定义顺序。
 #include "ui_work_page_catalog_internal.h"
 
+#include "ai_brand.h"
 #include "active_work_page_state_internal.h"
 #include "app_constexpr.h"
 #include "scoped_semaphore_lock.h"
@@ -45,7 +46,7 @@ constexpr WorkPageDescriptor kWorkPageDescriptors[kWorkPageCount] = {
     {kWorkPageFlipClock, "温湿时钟", 0},
     {kWorkPageCalendar, "日历", kWorkPageTraitLowRefreshIdle},
     {kWorkPageHistory, "温湿历史", kWorkPageTraitLowRefreshIdle},
-    {kWorkPageXiaozhiAI, "小智AI", kWorkPageTraitRequiresNetwork},
+    {kWorkPageXiaozhiAI, AI_BRAND_NAME "AI", kWorkPageTraitRequiresNetwork},
     {kWorkPageAggregateClock, "聚合时钟", kWorkPageTraitRequiresNetwork |
          kWorkPageTraitWeatherData | kWorkPageTraitExtendedWeatherData},
     {kWorkPageMiPlayPlayer, "音乐播放", kWorkPageTraitRequiresNetwork},

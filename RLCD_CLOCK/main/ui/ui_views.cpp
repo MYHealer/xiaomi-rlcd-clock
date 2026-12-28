@@ -18,6 +18,8 @@
 #include "local_sensor_state.h"
 #include "input_button_config.h"
 #include "lvgl_bsp.h"
+#include "task_heartbeat.h"
+#include "miniapp/miniapp.h"
 #include "network_diagnostics_state.h"
 #include "ota_download_policy.h"
 #include "ota_runtime_state.h"
@@ -158,9 +160,21 @@ void ui_task(void *)
     int low_battery_resume_page = kWorkPageWeatherClock;
     bool low_battery_resume_pending = false;
     uint8_t lvgl_lock_failures = 0;
+    // 开机先等 TF 卡笔记/待办缓存载入完成（network_sync 置就绪位），避免页面
+    // 在缓存发布前构建而先显示"暂无待办"。只轮询就绪掩码，不抢占 main 任务的
+    // 等待通知；有界 3 秒。
+    const uint32_t network_ready_bit =
+        regular_app_task_bit(RegularAppTaskId::kNetworkSync);
+    for (int wait_ms = 0;
+         wait_ms < 3000 &&
+         (regular_app_task_ready_mask() & network_ready_bit) == 0;
+         wait_ms += 10) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
     regular_app_task_mark_ready(RegularAppTaskId::kUi);
 
     for (;;) {
+        task_heartbeat::bump_ui();
         runtime_health_record_current_task_stack(RegularAppTaskId::kUi);
         time_t now;
         time(&now);
@@ -260,6 +274,10 @@ void ui_task(void *)
         if (lvgl_locked) {
             lvgl_lock_failures = 0;
             bool refresh_now = false;
+#if CONFIG_MINIAPP
+            // 小聆小应用：在顶层覆盖层渲染 Lua 场景（无应用时为空操作）。
+            refresh_now |= miniapp_ui_service();
+#endif
             bool info_requested = runtime_surfaces.info_requested;
             InfoPageStateSnapshot info_state = {};
             OtaRuntimeTimingSnapshot info_ota = {};

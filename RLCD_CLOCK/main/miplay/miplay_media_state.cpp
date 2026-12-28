@@ -5,6 +5,7 @@
 #include "miplay_media_state.h"
 #include "lyric_bridge.h"
 
+#include "esp_attr.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -23,7 +24,8 @@ uint32_t s_lyric_version = 0;
 // 歌词行存储
 constexpr int kMaxLyricLines = 128;
 constexpr int kMaxLyricLineLen = 64;
-char s_lyric_lines[kMaxLyricLines][kMaxLyricLineLen];
+// 歌词行存储（8KB，纯数据，放 PSRAM 释放内部 SRAM）
+EXT_RAM_BSS_ATTR char s_lyric_lines[kMaxLyricLines][kMaxLyricLineLen];
 int s_lyric_line_count = 0;
 
 void ensure_mutexes()

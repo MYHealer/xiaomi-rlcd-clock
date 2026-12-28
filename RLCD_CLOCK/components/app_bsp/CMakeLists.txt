@@ -7,5 +7,6 @@ idf_component_register(
     esp_timer
     REQUIRES
     lvgl__lvgl
+    task_heartbeat
     INCLUDE_DIRS 
     "./")

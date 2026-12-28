@@ -2,6 +2,7 @@
 #include "xiaozhi_voice.h"
 
 #include "app_tick_time.h"
+#include "internal_stack_call.h"
 #include "audio_services.h"
 #include "checked_size.h"
 #include "xiaozhi_voice_pipeline_policy.h"
@@ -598,7 +599,7 @@ void xiaozhi_voice_set_event_callback(XiaozhiVoiceEventCallback callback)
     s_event_callback.store(callback, std::memory_order_release);
 }
 
-bool xiaozhi_voice_start()
+static bool xiaozhi_voice_start_body()
 {
     if (s_running.load() &&
         s_pipeline_mode.load(std::memory_order_acquire) ==
@@ -635,7 +636,7 @@ bool xiaozhi_voice_start()
     return true;
 }
 
-bool xiaozhi_voice_start_conversation()
+static bool xiaozhi_voice_start_conversation_body()
 {
     if (!ensure_processed_stream()) {
         return false;
@@ -658,14 +659,51 @@ bool xiaozhi_voice_start_conversation()
     return true;
 }
 
-void xiaozhi_voice_stop()
+static void xiaozhi_voice_stop_body()
 {
     stop_pipeline(true);
+}
+
+// ESP-SR 管线启停会做 Flash mmap/munmap（esp_srmodel_init/deinit），期间冻结
+// cache，不能在小智 AI 任务的 PSRAM 栈上执行，统一切到内部栈辅助任务。
+bool xiaozhi_voice_start()
+{
+    return internal_stack_call(
+        [](void *) { return xiaozhi_voice_start_body(); }, nullptr);
+}
+
+bool xiaozhi_voice_start_conversation()
+{
+    return internal_stack_call(
+        [](void *) { return xiaozhi_voice_start_conversation_body(); }, nullptr);
+}
+
+void xiaozhi_voice_stop()
+{
+    (void)internal_stack_call(
+        [](void *) {
+            xiaozhi_voice_stop_body();
+            return true;
+        },
+        nullptr);
 }
 
 bool xiaozhi_voice_take_wake_word()
 {
     return s_detected.exchange(false);
+}
+
+void xiaozhi_voice_debug_trigger_wake()
+{
+    if (!s_running.load() || s_pipeline_mode.load(std::memory_order_acquire) !=
+                                 XiaozhiVoicePipelineMode::kWakeWord) {
+        ESP_LOGW(kTag, "debug wake ignored: wake listener not running");
+        return;
+    }
+    if (!s_detected.exchange(true)) {
+        ESP_LOGI(kTag, "Wake word injected by debug command");
+        notify_voice_event();
+    }
 }
 
 bool xiaozhi_voice_is_listening()

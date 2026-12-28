@@ -7,6 +7,7 @@
 #include <esp_heap_caps.h>
 #include "lvgl_memory_pool.h"
 #include "lvgl_lock_health.h"
+#include "task_heartbeat.h"
 #include <esp_system.h>
 #include <esp_attr.h>
 #include <assert.h>
@@ -223,6 +224,7 @@ static void Lvgl_port_task(void *arg)
     StoreLvglTaskHandle(xTaskGetCurrentTaskHandle());
     uint32_t task_delay_ms = LVGL_TASK_MAX_DELAY_MS;
     for (;;) {
+        task_heartbeat::bump_lvgl();
         if (Lvgl_lock(-1)) {
             task_delay_ms = lv_timer_handler();
             Lvgl_unlock();

@@ -13,6 +13,7 @@
 #include "audio_services_internal.h"
 #include "codec_bsp.h"
 #include "chime_runtime_state.h"
+#include "internal_stack_call.h"
 #include "tf_cardInit.h"
 
 
@@ -729,5 +730,7 @@ bool alarm_save_pending()
 
 bool alarm_flush_pending_save()
 {
-    return flush_alarm_pending_save(true);
+    // 该入口由小智 AI 任务调用（栈在 PSRAM），落盘 NVS 时切到内部栈。
+    return internal_stack_call(
+        [](void *) { return flush_alarm_pending_save(true); }, nullptr);
 }

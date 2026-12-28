@@ -2,6 +2,7 @@
 #include "ui_xiaozhi.h"
 #include "ui_views.h"
 
+#include "ai_brand.h"
 #include "app_metadata.h"
 #include "ui_battery.h"
 #include "ui_fonts.h"
@@ -40,7 +41,7 @@ constexpr int kDetailW = 248;
 constexpr int kDetailH = 58;
 constexpr uint32_t kPreparingDotsIntervalMs = 400;
 constexpr const char *kBindingPrefix = "绑定 ID: ";
-constexpr const char *kPreparingStatus = "小智准备中";
+constexpr const char *kPreparingStatus = AI_BRAND_NAME "准备中";
 constexpr int kPomodoroTitleY = 8;
 constexpr int kPomodoroStateY = 44;
 constexpr int kPomodoroModeY = 76;

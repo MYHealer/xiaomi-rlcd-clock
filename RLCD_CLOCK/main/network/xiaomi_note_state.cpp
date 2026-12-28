@@ -5,6 +5,7 @@
 #include "app_event_group.h"
 
 #include "app_metadata.h"
+#include "internal_stack_call.h"
 #include "network_config_nvs.h"
 #include "network_http_transaction_lock.h"
 #include "ui/ui_todo_page.h"
@@ -346,7 +347,10 @@ void xiaomi_note_request_content(const char *note_id)
     //
     // 预载后【任务内不再有任何 flash 访问】，PSRAM 栈降级从此无害 ——
     // 这是把"任务不碰 flash"从注释约定变成代码结构上的保证。
-    s_content_cred_ready = s_content_cred.preload();
+    // 预载可能来自 PSRAM 栈任务（如 AI 任务的笔记 MCP 工具），
+    // 读 NVS 会关 Flash cache，统一切到内部栈执行。
+    s_content_cred_ready = internal_stack_call(
+        [](void *) { return s_content_cred.preload(); }, nullptr);
     if (!s_content_cred_ready) {
         ESP_LOGW(TAG, "content request: credentials not configured, aborting");
         s_content_loading = false;
@@ -479,7 +483,7 @@ struct TodoWriteItem {
     size_t base_content_len;
 };
 
-TodoWriteItem s_write_queue[kTodoWriteQueueMax];
+EXT_RAM_BSS_ATTR TodoWriteItem s_write_queue[kTodoWriteQueueMax];
 volatile size_t s_write_head = 0;
 volatile size_t s_write_tail = 0;
 volatile bool s_writer_running = false;

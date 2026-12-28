@@ -525,23 +525,39 @@ static bool execute_connected_sync_window(const NetworkSyncSchedule &schedule,
     bool xiaomi_notes_ok = false;
     if (do_notes) {
         if (xiaomi_note_credentials_configured()) {
-            xiaomi_note_snapshot_clear();
             // 写回旁路表与快照同生命周期：每轮同步重建，避免陈旧 eTag
             // 残留（eTag 每次 update 后都会分叉，旧值会让写回静默失效）。
             xiaomi_todo_xfer_reset();
+            // ★ 不再先调用 xiaomi_note_snapshot_clear()：上一轮 end_write 后
+            //   write_buf 与前台是同一块，先 clear 会把 UI 正在显示的缓存清零，
+            //   待办页瞬间变成"暂无待办"。begin_write 自己会选非前台缓冲并清零。
             xiaomi_note_snapshot_begin_write();
             size_t note_count = xiaomi_note_fetch_entries();
-            size_t total = xiaomi_note_fetch_todo_entries(note_count);
-            xiaomi_note_snapshot_set_count(total);
-            xiaomi_note_snapshot_end_write();
-            // Save to TF card for persistence across reboots.
-            {
-                XiaomiNoteSnapshot snap = xiaomi_note_snapshot_read();
-                char sync_tag[32] = "0";
-                xiaomi_note_load_sync_tag(sync_tag, sizeof(sync_tag));
-                note_cache_save(snap.entries, snap.count, sync_tag);
+            XiaomiNoteSyncStatus fetch_status = xiaomi_note_sync_status_load();
+            bool fetch_ok = fetch_status != XiaomiNoteSyncStatus::kFailed &&
+                            fetch_status != XiaomiNoteSyncStatus::kNoCredentials;
+            size_t total = note_count;
+            if (fetch_ok) {
+                total = xiaomi_note_fetch_todo_entries(note_count);
+                fetch_ok = xiaomi_note_todo_fetch_succeeded();
             }
-            xiaomi_notes_ok = total > 0;
+            if (fetch_ok) {
+                xiaomi_note_snapshot_set_count(total);
+                xiaomi_note_snapshot_end_write();
+                // 仅在完整拉取成功后写 TF 卡缓存，失败/半成品绝不覆盖旧缓存。
+                {
+                    XiaomiNoteSnapshot snap = xiaomi_note_snapshot_read();
+                    char sync_tag[32] = "0";
+                    xiaomi_note_load_sync_tag(sync_tag, sizeof(sync_tag));
+                    note_cache_save(snap.entries, snap.count, sync_tag);
+                }
+                xiaomi_notes_ok = total > 0;
+            } else {
+                // 保留前台缓存快照与 TF 卡缓存，只标记失败，下轮重试。
+                xiaomi_note_snapshot_clear();
+                xiaomi_note_sync_status_store(XiaomiNoteSyncStatus::kFailed);
+                ESP_LOGW(TAG, "xiaomi notes sync failed; keeping cached snapshot");
+            }
         } else {
             ESP_LOGW(TAG, "xiaomi notes sync requested but credentials not configured");
         }
@@ -680,10 +696,10 @@ void network_sync_task(void *)
                  sync_runtime.boot_refresh.weather_due,
                  sync_runtime.boot_refresh.saying_due);
     }
-    regular_app_task_mark_ready(RegularAppTaskId::kNetworkSync);
-
-    // Load note/todo cache from TF card before entering sync loop.
-    // This lets the UI display cached data immediately on boot.
+    // Load note/todo cache from TF card before marking network sync ready.
+    // ★ This lets the UI display cached data immediately on boot — if we mark
+    //   ready first, the UI task may create pages before the cache is loaded,
+    //   causing "加载中..." to show until cloud sync completes.
     // NOTE: Allocate from PSRAM to avoid stack overflow in 8KB network task.
     {
         auto *cached = static_cast<XiaomiNoteEntry *>(
@@ -708,6 +724,8 @@ void network_sync_task(void *)
             heap_caps_free(cached);
         }
     }
+
+    regular_app_task_mark_ready(RegularAppTaskId::kNetworkSync);
 
     for (;;) {
         runtime_health_record_current_task_stack(

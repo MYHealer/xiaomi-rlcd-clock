@@ -1,4 +1,30 @@
 # 固件主组件的源码清单和构建依赖配置。
+set(XIAOLING_BACKEND_SRCS)
+if(CONFIG_XIAOLING_AI_BACKEND)
+    list(APPEND XIAOLING_BACKEND_SRCS
+        "xiaozhi/xiaoling_config.cpp"
+        "xiaozhi/xiaoling_activation.cpp"
+        "xiaozhi/xiaoling_ws.cpp"
+        "xiaozhi/xiaoling_protocol.cpp"
+        "xiaozhi/xiaoling_miniapp_mcp.cpp")
+endif()
+
+set(MINIAPP_SRCS)
+if(CONFIG_MINIAPP)
+    list(APPEND MINIAPP_SRCS
+        "miniapp/miniapp_runtime.c"
+        "miniapp/miniapp_lua_screen.c"
+        "miniapp/miniapp_actions.c"
+        "miniapp/miniapp_synth.c"
+        "miniapp/miniapp_platform_rlcd.cpp"
+        "miniapp/miniapp_buttons.cpp"
+        "miniapp/miniapp_storage_rlcd.cpp"
+        "miniapp/miniapp_store_rlcd.cpp"
+        "miniapp/miniapp_audio_stub.cpp"
+        "miniapp/miniapp_ui_rlcd.cpp"
+        "miniapp/miniapp_install.cpp")
+endif()
+
 idf_component_register(
     SRCS
         "network/open_meteo_client.cpp"
@@ -15,6 +41,7 @@ idf_component_register(
         "core/chime_runtime_state.cpp"
         "core/active_work_page_state.cpp"
         "core/startup_state.cpp"
+        "core/internal_stack_call.cpp"
         "core/ascii_text.cpp"
         "ui/ui_canvas.cpp"
         "ui/ui_bitmap.cpp"
@@ -211,6 +238,8 @@ idf_component_register(
         "xiaozhi/xiaozhi_voice_codec.cpp"
         "xiaozhi/xiaozhi_voice_io_storage.cpp"
         "xiaozhi/xiaozhi_websocket_session.cpp"
+        ${XIAOLING_BACKEND_SRCS}
+        ${MINIAPP_SRCS}
         "input/input_tasks.cpp"
         "remote/airkan_remote.cpp"
         "miplay/miplay_media_state.cpp"
@@ -258,6 +287,7 @@ idf_component_register(
     REQUIRES
         app_bsp
         port_bsp
+        task_heartbeat
         miplay_remote
         lyrics_fetch
         # SDK 目录名是 airkan-sdk，IDF 以目录名作组件名，故此处必须带后缀。
@@ -282,7 +312,8 @@ idf_component_register(
         mbedtls
         tcp_transport
         console
-        espressif__esp_audio_effects)
+        espressif__esp_audio_effects
+        lua)
 
 string(TIMESTAMP WEATHER_CLOCK_BUILD_DATE "%Y-%m-%d")
 option(WEATHER_CLOCK_WIFI_AB_TEST "Temporary 8-hour weather Wi-Fi A/B test" OFF)

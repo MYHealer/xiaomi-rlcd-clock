@@ -21,7 +21,7 @@ StaticSemaphore_t s_snapshot_mutex_storage = {};
 SemaphoreHandle_t s_snapshot_mutex = nullptr;
 // 固定 char 数组的静态聚合初始化需要字符串字面量。
 XiaozhiAiSnapshot s_snapshot = {
-    kXiaozhiAiInactive, "小智准备中", "", "", "neutral", 0, 0};
+    kXiaozhiAiInactive, XIAOZHI_DEFAULT_STATUS, "", "", "neutral", 0, 0};
 std::atomic<uint32_t> s_activity_snapshot{
     static_cast<uint32_t>(kXiaozhiAiInactive)};
 std::atomic<uint32_t> s_snapshot_version{1};

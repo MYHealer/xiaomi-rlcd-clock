@@ -1,3 +1,52 @@
+menu "小聆 AI 后端"
+
+config XIAOLING_AI_BACKEND
+    bool "使用小聆 AI 替代小智 AI"
+    default y
+    help
+        启用后，天气时钟的 AI 语音页使用小聆平台（api.listenai.com）的激活、
+        鉴权、全双工 WebSocket 与 MCP 协议；关闭时保留原小智 AI 后端。
+
+config XIAOLING_HOST
+    string "小聆服务主机"
+    default "api.listenai.com"
+    help
+        生产环境为 api.listenai.com；测试环境可使用 staging-api.listenai.com
+        或 integration-api.listenai.com。
+
+config XIAOLING_PRODUCT_ID
+    string "小聆 Product ID（PID）"
+    default "ef22350d-6863-4814-8ed8-47c5b0c514a6"
+    help
+        在小聆平台创建应用后获取。设备 NVS 的 user/pid 优先级高于此处配置。
+
+config XIAOLING_SECRET_ID
+    string "小聆 Product Secret（SID）"
+    default "47b04b35-ccb6-4c08-9735-201cf22eb39b"
+    help
+        在小聆平台创建应用后获取。设备 NVS 的 user/sid 优先级高于此处配置。
+
+endmenu
+
+menu "小聆小应用（Lua 游戏/工具）"
+
+config MINIAPP
+    bool "启用 Lua 小应用运行时"
+    default y
+    help
+        启用后，小聆云端可通过 MCP 下发 Lua 小应用（说话生成小游戏/工具），
+        在 RLCD 屏上运行并响应 BOOT/KEY 按键。
+
+config MINIAPP_SOURCE_MAX_BYTES
+    int "小应用源码最大字节数"
+    default 65536
+
+config MINIAPP_HEAP_MAX_BYTES
+    int "单个小应用 Lua VM 堆上限（字节，PSRAM）"
+    default 262144
+
+endmenu
+
 menu "Xiaozhi AI"
 
 config XIAOZHI_AI_OTA_URL
